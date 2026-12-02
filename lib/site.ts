@@ -1,13 +1,15 @@
 import type { CarSeed, Fares } from "./catalogTypes";
 
+const FOUNDED = 2014;
+
 export const site = {
   name: "Dumraon Cab Service",
   legalName: "Dumraon Cab Service",
   url: "https://www.dumraoncab.com",
   tagline: "Anywhere in Bihar. Any hour.",
   description:
-    "Chauffeur-driven cabs from Dumraon, Buxar — airport transfers, outstation trips, wedding cars, hourly rental and corporate travel across Bihar, 24/7 since 2014.",
-  foundedYear: 2014,
+    `Chauffeur-driven cabs from Dumraon, Buxar — airport transfers, outstation trips, wedding cars, hourly rental and corporate travel across Bihar, 24/7 since ${FOUNDED}.`,
+  foundedYear: FOUNDED,
   phone: "+919525802341",
   phoneDisplay: "95258 02341",
   altPhones: [
@@ -26,7 +28,7 @@ export const site = {
   geo: { lat: 25.5526, lng: 84.1515 },
   serviceAreas: ["Dumraon", "Buxar", "Ara", "Patna", "Varanasi", "Gaya", "All Bihar"],
   stats: [
-    { value: "10+", label: "Years on the road" },
+    { value: `${new Date().getFullYear() - FOUNDED}+`, label: "Years on the road" },
     { value: "100+", label: "Vehicles in the fleet" },
     { value: "1000+", label: "Customers served" },
     { value: "24/7", label: "Booking & support" },
@@ -38,6 +40,65 @@ export function waLink(text: string) {
 }
 
 export const defaultWaText = `Hello Dumraon Cab Service, I want to book a cab.`;
+
+/* ------------------------------ page content ------------------------------ */
+// Lists and facts shown on the public pages (project rule: content lives here,
+// not in components). Headings and page prose stay with their pages.
+
+// Home hero (components/HeroBooking.tsx).
+export const hero = {
+  intro: "From local rides in Dumraon to long-distance journeys across Bihar and beyond — find the right car for wherever life takes you.",
+  // [label, SVG path data for the 24×24 icon]
+  trust: [
+    ["Verified drivers", "M12 3l7 3v5c0 5-3.5 8-7 10-3.5-2-7-5-7-10V6z M9 12l2 2 4-4"],
+    ["24/7 available", "M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18z M12 7v5l3.5 2"],
+    ["Fixed fares", "M4 4h7l9 9-7 7-9-9z M8.5 8.5h.01"],
+  ] as [string, string][],
+  // The illustrated road and its route chip: Dumraon → Patna.
+  route: { from: "DUM", to: "PAT", sign: "PATNA", km: 120, road: "NH-922", hours: 3, alt: "Illustration of an open road through green fields toward Patna" },
+};
+
+// Home "Why riders stay" grid.
+export const whyUs: [string, string][] = [
+  ["Fixed fare before pickup", "The quote you get on WhatsApp is the fare you pay. Tolls at actuals, receipts shared."],
+  ["Verified local drivers", "Police-verified, background-checked drivers who know every road in Buxar district."],
+  ["Genuinely 24/7", `Night trains, dawn flights, emergencies — we have answered the phone at every hour since ${FOUNDED}.`],
+  ["100+ vehicles, one call", "From a hatchback to a 20-car wedding convoy, capacity is never the problem."],
+  ["Clean, insured cars", "Every vehicle is comprehensively insured and cleaned before your pickup."],
+  ["Pay after the trip", "Cash or UPI when you arrive. No app wallets, no advance for regular bookings."],
+];
+
+// About page "The standards behind every trip" grid.
+export const standards: [string, string][] = [
+  ["Drivers", "Every driver joins with police verification and a checked driving record. Night and highway duty is rotated so nobody drives tired."],
+  ["Vehicles", "Comprehensively insured, serviced on schedule and cleaned before each pickup. A replacement car is guaranteed if one goes for service mid-contract."],
+  ["Fares", "Quoted in full before the trip — per-km rate, night allowance, tolls at actuals. The number we send is the number you pay."],
+  ["Availability", `24/7 is not a slogan; the booking phone has been answered at every hour since ${FOUNDED}.`],
+  ["Local knowledge", "We are from Dumraon. Ghat-side parking in Varanasi, arrival gates at Patna airport, shortcuts around Ara market — the driver already knows."],
+  ["Accountability", "One owner-operated business, three phone numbers, no call centre. If anything is off, you talk to us directly and we fix it."],
+];
+
+// Route pages: "Every trip includes".
+export const tripIncludes = [
+  "Door-to-door pickup anywhere in and around Dumraon",
+  "Fixed fare agreed on WhatsApp before departure",
+  "Verified driver, insured vehicle, luggage space planned in advance",
+  "Pay by cash or UPI at the end of the trip",
+];
+
+// Under the fleet browser — only shown when every listed car is our own.
+export const ownFleetNote =
+  "Every car above is our own, garaged in Dumraon — cleaned before pickup, comprehensively insured and driven by a police-verified chauffeur.";
+
+// /privacy. Bookings go to our own drivers or, when none is free, to a checked
+// partner driver (vendor) — the policy says so.
+export const privacy = {
+  intro: "keeps things simple: we collect only what we need to run your trip, and we never sell your information.",
+  collect:
+    "When you book — by phone, WhatsApp or the forms on this site — we receive the details you send: your name, phone number, pickup and drop locations, travel date and any notes. Requests made on this site are saved for our booking staff as soon as you submit the form. The website itself sets no advertising or tracking cookies.",
+  use:
+    "Your details are used to confirm the booking, position the car, and contact you about your trip. Trip records are kept for billing and to serve you faster on repeat bookings. They are shared only with the driver who runs your trip — one of our own drivers or, when none is free, a verified partner driver who works with us — and only the details that driver needs (your name, number, pickup, drop and time).",
+};
 
 type CustomerTrip = { name: string; service: string; from: string; to: string; date: string; time: string; car: string; quote?: number };
 
@@ -81,7 +142,7 @@ export function customerDriverText(b: {
   callAt?: string;
   quote?: number;
   freeCancelUntil?: string;
-  office: string; // "+91 95258 02341"
+  office: string; // "+91 95258 02341", or a full sign-off line from the Company profile
 }) {
   const trip = b.to ? `${b.from} to ${b.to}` : b.from;
   return [
@@ -94,7 +155,8 @@ export function customerDriverText(b: {
     ]
       .filter(Boolean)
       .join(" "),
-    `Team Dumraon Cab · ${b.office}`,
+    // `office` is the Company profile's sign-off line, or just the office number.
+    /^[+\d\s]+$/.test(b.office) ? `Team Dumraon Cab · ${b.office}` : b.office,
   ].join("\n");
 }
 
@@ -105,6 +167,9 @@ export const customerCancelText = (day: string) => `Your booking${day ? ` for ${
 
 // Booking PDF (Figma 9.1): first term on the customer copy; `until` is "Sat 31 Oct, 2:30 AM".
 export const freeCancelHours = 2;
+
+// Years since site.foundedYear, for copy like "12 years of showing up on time".
+export const yearsInBusiness = () => new Date().getFullYear() - site.foundedYear;
 export const freeCancelTerm = (until: string) => `Free cancellation up to ${freeCancelHours} hours before pickup, so until ${until}.`;
 
 // Booking PDF (Figma 9.2): the driver's "Before you go" checklist.

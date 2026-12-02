@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 import Icon from "@/components/admin/Icon";
 
 // Bottom sheet over a dimmed screen (Figma 10.18, 10.19, 10.28, 10.30, 10.31).
@@ -20,12 +20,19 @@ export function Sheet({
   children: React.ReactNode;
 }) {
   const panel = useRef<HTMLDivElement>(null);
+  // Callers pass inline arrows; keep the latest in a ref so the effect below runs
+  // only when the sheet opens or closes. Re-running it on every render moved focus
+  // back to the panel (closing the phone keyboard after each digit typed).
+  const closeRef = useRef(onClose);
+  useLayoutEffect(() => {
+    closeRef.current = onClose;
+  });
 
   useEffect(() => {
     if (!open) return;
     const prev = document.activeElement as HTMLElement | null;
     panel.current?.focus();
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose?.();
+    const onKey = (e: KeyboardEvent) => e.key === "Escape" && closeRef.current?.();
     window.addEventListener("keydown", onKey);
     document.body.style.overflow = "hidden";
     return () => {
@@ -33,7 +40,7 @@ export function Sheet({
       document.body.style.overflow = "";
       prev?.focus?.();
     };
-  }, [open, onClose]);
+  }, [open]);
 
   if (!open) return null;
   return (

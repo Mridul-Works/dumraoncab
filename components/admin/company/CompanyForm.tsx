@@ -210,7 +210,7 @@ export default function CompanyForm({ company, latestBookingId }: { company: Com
       <div className="flex flex-wrap items-center gap-4">
         <div className="min-w-[min(100%,20rem)] flex-1">
           <h1 className="type-h1 text-primary">Company profile</h1>
-          <p className="mt-1 type-body-md text-secondary">Shown on booking PDFs, WhatsApp messages and the website footer.</p>
+          <p className="mt-1 type-body-md text-secondary">Shown on booking PDFs, WhatsApp messages and the staff sign-in help screen.</p>
         </div>
         <p className={`type-body-sm ${showErrors && errorList.length ? "text-error" : "text-secondary"}`} role="status">
           {headerNote}
@@ -337,7 +337,7 @@ export default function CompanyForm({ company, latestBookingId }: { company: Com
               checked={draft.open24}
               onChange={(v) => set("open24", v)}
               title="Open 24 hours, every day"
-              hint={draft.open24 ? "Turn off to set opening hours for each day" : "Customers see these hours on the website footer"}
+              hint={draft.open24 ? "Turn off to set opening hours for each day" : "Shown with the office number on the sign-in help screen"}
               changed={changed("open24")}
             />
             {!draft.open24 && text("hours", "Opening hours", { placeholder: "Mon–Sat 6 AM to 10 PM, Sun 8 AM to 8 PM" })}
@@ -434,7 +434,7 @@ export default function CompanyForm({ company, latestBookingId }: { company: Com
               <p className="type-body-sm text-primary">Your cab is confirmed for Sat 31 Oct, 4:30 AM. Scorpio VLX, driver Rakesh.</p>
               {draft.signoff.trim() && <p className="type-body-sm text-secondary">{draft.signoff}</p>}
             </div>
-            <p className="type-body-sm text-secondary">Website footer</p>
+            <p className="type-body-sm text-secondary">Address and hours</p>
             <p className="type-body-sm text-secondary">{footerLine}</p>
           </section>
         </div>

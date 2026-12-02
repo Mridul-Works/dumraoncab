@@ -63,10 +63,17 @@ export function AvailableSwitch({ on, paused, pausedNote }: { on: boolean; pause
 export function AutoRefresh({ seconds = 20 }: { seconds?: number }) {
   const router = useRouter();
   useEffect(() => {
+    // Keep polling in the background too (browsers slow it down, but a request
+    // can still arrive and notify), and catch up the moment the app is reopened.
     const t = setInterval(() => {
-      if (document.visibilityState === "visible" && navigator.onLine) router.refresh();
+      if (navigator.onLine) router.refresh();
     }, seconds * 1000);
-    return () => clearInterval(t);
+    const onShow = () => document.visibilityState === "visible" && navigator.onLine && router.refresh();
+    document.addEventListener("visibilitychange", onShow);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", onShow);
+    };
   }, [router, seconds]);
   return null;
 }
@@ -119,34 +126,65 @@ export function useAlertOnce(key: string, text: string, skip = false) {
     const seen = `alert:${key}`;
     if (hasMark(seen)) return;
     addMark(seen);
-    try {
-      const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-      const ctx = new Ctx();
-      [0, 0.35, 0.7].forEach((at) => {
-        const o = ctx.createOscillator();
-        const g = ctx.createGain();
-        o.frequency.value = 880;
-        g.gain.setValueAtTime(0.25, ctx.currentTime + at);
-        g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + at + 0.3);
-        o.connect(g).connect(ctx.destination);
-        o.start(ctx.currentTime + at);
-        o.stop(ctx.currentTime + at + 0.3);
-      });
-    } catch {
-      // sound blocked until the driver taps the page
-    }
+    // Browsers keep sound off until the page has been tapped once. If it can't
+    // play now, ring on the driver's next tap instead of losing the alert.
+    let waiting = false;
+    const ringOnTap = () => {
+      stopWaiting();
+      void ring();
+    };
+    const stopWaiting = () => {
+      if (!waiting) return;
+      waiting = false;
+      window.removeEventListener("pointerdown", ringOnTap);
+      window.removeEventListener("keydown", ringOnTap);
+    };
+    void ring().then((played) => {
+      if (played) return;
+      waiting = true;
+      window.addEventListener("pointerdown", ringOnTap);
+      window.addEventListener("keydown", ringOnTap);
+    });
     try {
       if (document.visibilityState !== "visible" && Notification.permission === "granted") new Notification("Dumraon Cab", { body: text });
     } catch {
       // no notifications here
     }
     navigator.vibrate?.([300, 150, 300]);
+    return stopWaiting;
   }, [key, text, skip]);
+}
+
+// Three short beeps. Resolves false when the browser won't play sound yet.
+async function ring(): Promise<boolean> {
+  try {
+    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    const ctx = new Ctx();
+    if (ctx.state === "suspended") await ctx.resume().catch(() => {});
+    if (ctx.state !== "running") {
+      void ctx.close();
+      return false;
+    }
+    [0, 0.35, 0.7].forEach((at) => {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.frequency.value = 880;
+      g.gain.setValueAtTime(0.25, ctx.currentTime + at);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + at + 0.3);
+      o.connect(g).connect(ctx.destination);
+      o.start(ctx.currentTime + at);
+      o.stop(ctx.currentTime + at + 0.3);
+    });
+    setTimeout(() => void ctx.close(), 1500);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 // Seconds left to answer, ticking every second (0 once the time ran out).
 function useSecondsLeft(until: number, expired: boolean) {
-  const [now, setNow] = useState(() => (expired ? until : until - 1));
+  const [now, setNow] = useState(() => (expired ? until : until - 1000));
   useEffect(() => {
     const tick = () => setNow(Date.now());
     tick();
@@ -176,9 +214,15 @@ export type OfferView = {
 export function OfferSheet({ offer, back = "Back to Today" }: { offer: OfferView; back?: string }) {
   const [step, setStep] = useState<"ask" | "decline">("ask");
   const [accepting, start] = useTransition();
-  const [state, action, declining] = useActionState<ActionState, FormData>(declineTrip, undefined);
+  const [acceptError, setAcceptError] = useState<string>();
   // A new offer of the same booking (office re-sends it) has a new deadline.
   const request = `${offer.id}@${offer.deadline}`;
+  // Hide the request on this device only once the office has the answer.
+  const [state, action, declining] = useActionState<ActionState, FormData>(async (prev, fd) => {
+    const result = await declineTrip(prev, fd);
+    if (result?.ok) addMark(`answered:${request}`);
+    return result;
+  }, undefined);
   const answered = useMark(`answered:${request}`);
   const left = useSecondsLeft(offer.deadline, !!offer.expired);
   useAlertOnce(request, `New trip from the office: ${offer.when}`, answered || !!offer.expired);
@@ -223,7 +267,7 @@ export function OfferSheet({ offer, back = "Back to Today" }: { offer: OfferView
   if (step === "decline")
     return (
       <Sheet open label="Why can’t you take it?" handle onClose={() => setStep("ask")}>
-        <form action={action} onSubmit={() => addMark(`answered:${request}`)} className="flex flex-col gap-[16px]">
+        <form action={action} className="flex flex-col gap-[16px]">
           <input type="hidden" name="id" value={offer.id} />
           <h2 className="type-h3 text-primary">Why can’t you take it?</h2>
           <div className="flex flex-col gap-[12px]" role="radiogroup">
@@ -248,9 +292,19 @@ export function OfferSheet({ offer, back = "Back to Today" }: { offer: OfferView
       </div>
       {facts}
       <div className="flex flex-col gap-[4px]">
+        {acceptError && <p className="type-body-sm text-negative" role="alert">{acceptError}</p>}
         <button type="button" disabled={accepting} onClick={() => {
-            addMark(`answered:${request}`);
-            start(() => acceptTrip(offer.id));
+            setAcceptError(undefined);
+            // Success redirects to the trip; the request is then no longer an offer.
+            start(async () => {
+              try {
+                const result = await acceptTrip(offer.id);
+                if (result?.error) setAcceptError(result.error);
+              } catch (e) {
+                if (String((e as { digest?: string })?.digest ?? "").startsWith("NEXT_REDIRECT")) throw e;
+                setAcceptError("No signal. Check your connection and try again.");
+              }
+            });
           }} className={btnClass("primary")}>
           <Busy on={accepting} text="Taking the trip…">
             <Icon name="check" size={16} />
@@ -266,7 +320,7 @@ export function OfferSheet({ offer, back = "Back to Today" }: { offer: OfferView
 }
 
 // 10.40 is shown "with a sound, so it is not missed".
-export function CancelAlert({ id }: { id: string }) {
-  useAlertOnce(`cancel-${id}`, "The office cancelled a trip.");
+export function CancelAlert({ id, moved = false }: { id: string; moved?: boolean }) {
+  useAlertOnce(moved ? `moved-${id}` : `cancel-${id}`, moved ? "The office moved a trip to another driver." : "The office cancelled a trip.");
   return null;
 }

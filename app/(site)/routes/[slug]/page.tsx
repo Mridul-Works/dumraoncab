@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { QuoteLink, RouteCard } from "@/components/cards";
 import { CtaBand } from "@/components/ui";
 import { getCatalog } from "@/lib/catalog";
-import { routes as routeContent, site } from "@/lib/site";
+import { routes as routeContent, site, tripIncludes } from "@/lib/site";
 
 type Props = { params: Promise<{ slug: string }> };
 
@@ -73,12 +73,7 @@ export default async function RoutePage({ params }: Props) {
             Every trip includes
           </h3>
           <ul className="mt-3 space-y-2.5">
-            {[
-              "Door-to-door pickup anywhere in and around Dumraon",
-              "Fixed fare agreed on WhatsApp before departure",
-              "Verified driver, insured vehicle, luggage space planned in advance",
-              "Pay by cash or UPI at the end of the trip",
-            ].map((item) => (
+            {tripIncludes.map((item) => (
               <li key={item} className="flex gap-3 text-[15px] text-primary">
                 <span className="mt-0.5 text-brand" aria-hidden="true">✓</span>
                 {item}

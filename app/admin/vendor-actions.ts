@@ -5,7 +5,7 @@ import { redirect } from "next/navigation";
 import { requireAdmin } from "@/lib/adminAuth";
 import { istDate } from "@/lib/bookingTypes";
 import { listBookings, updateBooking } from "@/lib/store";
-import { saveVendorDoc, VENDOR_DOC_NAME, type SavedVendorDoc } from "@/lib/vendorDocs";
+import { removeVendorDoc, saveVendorDoc, VENDOR_DOC_NAME, type SavedVendorDoc } from "@/lib/vendorDocs";
 import {
   CAR_DOCS,
   DOC_LABELS,
@@ -74,13 +74,19 @@ export async function uploadDocFor(formData: FormData): Promise<{ error?: string
   if (!(file instanceof File)) return { error: "Choose a file first." };
   const saved = await saveVendorDoc(file);
   if ("error" in saved) return saved;
+  let attached = false;
   const done = await updateVendor(id, (v) => {
     const d = docAt(v, { carId, kind });
     if (!d) return;
+    attached = true;
     Object.assign(d, { ...saved, status: "review", reason: undefined, askedAt: undefined, fileBack: undefined, fileBackName: undefined });
     (v.history ??= []).push(event(`${DOC_LABELS[kind]} uploaded by staff`));
   });
+  // Nowhere to put it (car removed in another tab, unknown document): don't
+  // report success or leave the file orphaned.
+  if (!done || !attached) await removeVendorDoc(saved.file);
   if (!done) return { error: "This vendor was deleted." };
+  if (!attached) return { error: "That document slot is gone — the car may have been removed. Reload the page." };
   refreshAdmin();
   return {};
 }
@@ -229,6 +235,22 @@ export async function suspendVendor(
   const today = istDate();
   const until = input.days === 7 || input.days === 30 ? addDays(today, input.days) : null;
 
+  // Claim the suspension inside the write lock first: if two people suspend at
+  // once, only one moves bookings (and Undo keeps the real previous state).
+  let conflict: VendorConflict | undefined;
+  const claimed = await updateVendor(id, (v) => {
+    if ((conflict = conflictWith(v, seen))) return;
+    remember(v);
+    v.status = "suspended";
+    v.statusAt = new Date().toISOString();
+    v.statusBy = session.email;
+    v.statusReason = reason;
+    v.statusMessage = clean(input.message, 600) || undefined;
+    v.suspendedUntil = until;
+  });
+  if (!claimed) return { error: "This vendor was deleted." };
+  if (conflict) return { conflict };
+
   // Move upcoming bookings to the nearest approved vendor with a ready car of the same type.
   const moved: NonNullable<Vendor["lastChange"]>["moved"] = [];
   const movedTo = new Set<string>();
@@ -240,26 +262,20 @@ export async function suspendVendor(
         .flatMap((v) => v.cars.filter((c) => carReady(c, today) && (!type || c.type === type)).map((c) => ({ v, c })))
         .sort((p, q) => km(vendor.address, p.v.address) - km(vendor.address, q.v.address));
       const pick = options[0];
-      moved.push({ bookingId: b.id, vendorId: b.vendorId, vendorCarId: b.vendorCarId, driverName: b.driverName, driverMobile: b.driverMobile });
+      moved.push({ bookingId: b.id, vendorId: b.vendorId, vendorCarId: b.vendorCarId, driverName: b.driverName, driverMobile: b.driverMobile, trip: b.trip });
+      // The new vendor is offered the trip in the driver app, like a normal assignment.
       await updateBooking(
         b.id,
         pick
-          ? { vendorId: pick.v.id, vendorCarId: pick.c.id, driverName: pick.v.name, driverMobile: pick.v.mobile }
-          : { vendorId: undefined, vendorCarId: undefined, driverName: undefined, driverMobile: undefined },
+          ? { vendorId: pick.v.id, vendorCarId: pick.c.id, driverName: pick.v.name, driverMobile: pick.v.mobile, trip: { stage: "offered", offeredAt: new Date().toISOString() } }
+          : { vendorId: undefined, vendorCarId: undefined, driverName: undefined, driverMobile: undefined, trip: undefined },
       );
       movedTo.add(pick ? pick.v.name : "");
     }
   }
 
   await updateVendor(id, (v) => {
-    remember(v);
-    v.lastChange!.moved = moved;
-    v.status = "suspended";
-    v.statusAt = new Date().toISOString();
-    v.statusBy = session.email;
-    v.statusReason = reason;
-    v.statusMessage = clean(input.message, 600) || undefined;
-    v.suspendedUntil = until;
+    if (v.lastChange) v.lastChange.moved = moved;
     const names = [...movedTo].filter(Boolean);
     const refs = moved.map((m) => `DC-${m.bookingId.replace(/[^a-z0-9]/gi, "").slice(0, 6).toUpperCase()}`);
     const movedText = moved.length
@@ -298,7 +314,7 @@ export async function undoVendorChange(id: string): Promise<{ error?: string }> 
   const prev = vendor?.lastChange;
   if (!vendor || !prev) return { error: "Nothing to undo." };
   for (const m of prev.moved ?? []) {
-    await updateBooking(m.bookingId, { vendorId: m.vendorId, vendorCarId: m.vendorCarId, driverName: m.driverName, driverMobile: m.driverMobile });
+    await updateBooking(m.bookingId, { vendorId: m.vendorId, vendorCarId: m.vendorCarId, driverName: m.driverName, driverMobile: m.driverMobile, trip: m.trip });
   }
   await updateVendor(id, (v) => {
     if (v.status === "approved" && prev.status === "pending" && v.approvedAt === v.statusAt) v.approvedAt = undefined;
@@ -374,7 +390,18 @@ function mergeDocs(kinds: VendorDoc["kind"][], incoming: VendorFormDoc[], existi
     const file = validFile(inc?.file);
     const validTill = isDate(inc?.validTill) ? inc!.validTill : old?.validTill;
     if (!file) return old?.file ? { ...old, status: old.status, validTill } : { ...(old ?? {}), kind, status: old?.status === "reupload" ? "reupload" : "missing", validTill };
-    if (old?.file === file) return { ...old, validTill, fileBack: validFile(inc?.fileBack) ?? old.fileBack, fileBackName: inc?.fileBackName ?? old.fileBackName };
+    if (old?.file === file) {
+      const fileBack = validFile(inc?.fileBack) ?? old.fileBack;
+      // Same front, new back image (Aadhaar): that new image still needs a look.
+      const newBack = !!fileBack && fileBack !== old.fileBack;
+      return {
+        ...old,
+        validTill,
+        fileBack,
+        fileBackName: inc?.fileBackName ?? old.fileBackName,
+        ...(newBack ? { status: "review" as const, reason: undefined, askedAt: undefined } : {}),
+      };
+    }
     return {
       ...(old ?? {}),
       kind,
@@ -432,9 +459,11 @@ export async function saveVendor(input: VendorFormInput): Promise<{ errors?: Ven
     upi: clean(input.upi, 80),
     pan: clean(input.pan, 10).toUpperCase() || undefined,
   };
-  const docs = mergeDocs(PERSON_DOCS, input.docs ?? [], existing?.docs);
-  const cars: VendorCar[] = (input.cars ?? []).slice(0, 10).map((c) => {
-    const old = existing?.cars.find((x) => x.id === c.id);
+  // Merged against the stored vendor *inside* the write lock (below), so a document
+  // verified or re-uploaded by the driver while this form was open isn't undone.
+  const docsFrom = (base?: Vendor) => mergeDocs(PERSON_DOCS, input.docs ?? [], base?.docs);
+  const carsFrom = (base?: Vendor): VendorCar[] => (input.cars ?? []).slice(0, 10).map((c) => {
+    const old = base?.cars.find((x) => x.id === c.id);
     return {
       id: old?.id ?? randomUUID(),
       model: clean(c.model, 60),
@@ -450,7 +479,7 @@ export async function saveVendor(input: VendorFormInput): Promise<{ errors?: Ven
   let id = input.id;
   if (existing) {
     await updateVendor(existing.id, (v) => {
-      Object.assign(v, fields, { docs, cars });
+      Object.assign(v, fields, { docs: docsFrom(v), cars: carsFrom(v) });
       (v.history ??= []).push(event("Details edited by staff"));
     });
   } else {
@@ -458,8 +487,8 @@ export async function saveVendor(input: VendorFormInput): Promise<{ errors?: Ven
       ...fields,
       source: "admin",
       status: "pending",
-      docs,
-      cars,
+      docs: docsFrom(),
+      cars: carsFrom(),
       history: [event("Added by staff"), ...(input.welcomed ? [event("Welcome note opened on WhatsApp")] : [])],
     });
     id = vendor.id;

@@ -146,7 +146,7 @@ robots.txt), so there is a custom backend behind the booking flow.
   The page ships: meta name="google-site-verification"
   content="your-google-verification-code" - the site was never
   verified in Search Console, so nobody is monitoring how (or
-  whether) it appears in Google.
+  whether) it appears in Google. 
 
 [HIGH] No structured data, no canonical tags
   No LocalBusiness/TaxiService JSON-LD (name, phone, geo, hours,

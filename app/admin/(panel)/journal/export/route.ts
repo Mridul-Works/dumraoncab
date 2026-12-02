@@ -4,12 +4,8 @@ import { entryNet } from "@/lib/catalogTypes";
 import { listCars } from "@/lib/fleet";
 import { expensesTotal, listEntries } from "@/lib/journal";
 import { listVendors } from "@/lib/vendors";
+import { csvCell as cell } from "@/lib/csv";
 
-// Excel/Sheets would run a cell starting with = + - @ as a formula — neutralise it.
-function cell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
 
 const isDate = (s: string | null): s is string => !!s && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
 

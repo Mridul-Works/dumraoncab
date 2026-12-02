@@ -1,8 +1,10 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import type { Vehicle } from "@/lib/catalog";
 import { services, site, waLink } from "@/lib/site";
+import { useIstToday } from "./useIstToday";
+import { saveBooking } from "./saveBooking";
 
 const inputCls =
   "w-full rounded-lg border border-subtle bg-white px-3.5 py-2.5 text-[15px] text-primary placeholder:text-helper focus:border-brand";
@@ -12,29 +14,30 @@ const labelCls = "mb-1.5 block text-sm font-semibold text-primary";
 // this business actually confirms bookings on. Swap handleSubmit for an API call later.
 export default function BookingForm({ vehicles: fleet }: { vehicles: Vehicle[] }) {
   const [sent, setSent] = useState(false);
-  const today = new Date().toISOString().slice(0, 10);
+  const [saveFailed, setSaveFailed] = useState(false);
+  const lastSubmit = useRef(0);
+  const today = useIstToday();
 
   function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    // A double tap (or a quick re-tap) must not file the same request twice.
+    if (Date.now() - lastSubmit.current < 5000) return;
+    lastSubmit.current = Date.now();
     const data = new FormData(e.currentTarget);
     // Record the request for the admin panel; WhatsApp remains the confirmation channel.
-    fetch("/api/bookings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      keepalive: true,
-      body: JSON.stringify({
-        source: "booking-form",
-        service: data.get("service"),
-        name: data.get("name"),
-        phone: data.get("phone"),
-        from: data.get("pickup"),
-        to: data.get("drop"),
-        date: data.get("date"),
-        time: data.get("time"),
-        car: data.get("car"),
-        notes: data.get("notes"),
-      }),
-    }).catch(() => {});
+    setSaveFailed(false);
+    saveBooking({
+      source: "booking-form",
+      service: data.get("service"),
+      name: data.get("name"),
+      phone: data.get("phone"),
+      from: data.get("pickup"),
+      to: data.get("drop"),
+      date: data.get("date"),
+      time: data.get("time"),
+      car: data.get("car"),
+      notes: data.get("notes"),
+    }).then((ok) => setSaveFailed(!ok));
     const lines = [
       "*New booking request — dumraoncab.com*",
       `Name: ${data.get("name")}`,
@@ -66,7 +69,8 @@ export default function BookingForm({ vehicles: fleet }: { vehicles: Vehicle[] }
             type="tel"
             inputMode="tel"
             autoComplete="tel"
-            pattern="[0-9+ ]{10,15}"
+            pattern="[+]?[0-9](?:[0-9]| |-){8,16}[0-9]"
+            title="A 10-digit mobile number, e.g. 95258 02341"
             placeholder="10-digit mobile number"
             className={inputCls}
           />
@@ -130,6 +134,11 @@ export default function BookingForm({ vehicles: fleet }: { vehicles: Vehicle[] }
           Your request opened in WhatsApp — press send there and we&rsquo;ll reply with a fixed quote.
           Nothing happened? Call us directly at{" "}
           <a href={`tel:${site.phone}`} className="font-semibold text-brand-strong">{site.phoneDisplay}</a>.
+        </p>
+      )}
+      {saveFailed && (
+        <p className="mt-3 rounded-lg border border-subtle px-4 py-3 text-sm text-secondary" role="alert">
+          We couldn&rsquo;t log this request on our side — please make sure you press send in WhatsApp, or call us.
         </p>
       )}
 

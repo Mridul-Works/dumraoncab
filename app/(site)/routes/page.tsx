@@ -4,12 +4,15 @@ import { CtaBand, SectionHead } from "@/components/ui";
 import { getCatalog } from "@/lib/catalog";
 import { site, waLink } from "@/lib/site";
 
-export const metadata: Metadata = {
-  title: "Popular Routes & Fixed Fares from Dumraon",
-  description:
-    "All popular taxi routes from Dumraon with distance, travel time and indicative fares — Patna Airport, Buxar, Ara, Varanasi and Gaya. Fixed quotes on WhatsApp, 24/7.",
-  alternates: { canonical: "/routes" },
-};
+export async function generateMetadata(): Promise<Metadata> {
+  const { routes } = await getCatalog();
+  const names = routes.map((r) => r.to).join(", ");
+  return {
+    title: `Popular Routes & Fixed Fares from ${site.address.locality}`,
+    description: `All popular taxi routes from ${site.address.locality} with distance, travel time and indicative fares${names ? ` — ${names}` : ""}. Fixed quotes on WhatsApp, 24/7.`,
+    alternates: { canonical: "/routes" },
+  };
+}
 
 export default async function RoutesPage() {
   const { routes } = await getCatalog();

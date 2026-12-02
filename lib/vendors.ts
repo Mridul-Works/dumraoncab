@@ -12,10 +12,10 @@ const db = jsonFile<Vendor[]>("vendors.json", () => []);
 // Indian date "YYYY-MM-DD" (the business runs on IST).
 const istToday = () => new Date(Date.now() + 5.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
-// A suspension "for 7 / 30 days" ends by itself: past its end date the vendor
+// A suspension "for 7 / 30 days" ends by itself: from its end date the vendor
 // reads as approved again (the file is fixed up on the next write).
 function live(v: Vendor): Vendor {
-  if (v.status === "suspended" && v.suspendedUntil && v.suspendedUntil < istToday()) {
+  if (v.status === "suspended" && v.suspendedUntil && v.suspendedUntil <= istToday()) {
     return { ...v, status: "approved", suspendedUntil: undefined, statusReason: undefined, statusMessage: undefined };
   }
   return v;
@@ -40,7 +40,8 @@ const digits = (m: string) => m.replace(/\D/g, "").slice(-10);
 
 export async function findVendorByMobile(mobile: string): Promise<Vendor | undefined> {
   const d = digits(mobile);
-  return d.length === 10 ? (await db.read()).find((v) => digits(v.mobile) === d) : undefined;
+  const v = d.length === 10 ? (await db.read()).find((v) => digits(v.mobile) === d) : undefined;
+  return v && live(v);
 }
 
 export function addVendor(input: Omit<Vendor, "id" | "createdAt">) {

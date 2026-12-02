@@ -4,6 +4,7 @@ import { useActionState, useState, useTransition } from "react";
 import Icon from "@/components/admin/Icon";
 import { saveCar, saveDetails, setCarCount, submitForChecking, uploadDoc, type ActionState } from "@/app/driver/actions";
 import { UploadBox } from "./camera";
+import { keepValues } from "./keepForm";
 import { CheckRow, Field, RadioRow } from "./fields";
 import { Busy, btnClass, Spacer } from "./ui";
 
@@ -18,7 +19,7 @@ const ErrorLine = ({ state }: { state: ActionState }) =>
 export function DetailsForm({ draft }: { draft: { name: string; carChoice: "own" | "company"; place: string; upi: string } }) {
   const [state, action, pending] = useActionState<ActionState, FormData>(saveDetails, undefined);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <Field label="Full name, as on your licence" name="name" defaultValue={draft.name} autoComplete="name" required minLength={3} maxLength={80} />
       <fieldset className="flex flex-col gap-[8px]">
         <legend className="mb-[8px] type-ui text-primary">Which car will you drive?</legend>
@@ -73,7 +74,7 @@ export function CarDetailsForm({ car }: { car: { id: string; model: string; numb
   const [state, action, pending] = useActionState<ActionState, FormData>(saveCar, undefined);
   const select = "w-full rounded-md border border-gray-200 bg-layer px-[14px] py-[10px] type-body-sm text-primary outline-none focus:border-brand";
   return (
-    <form action={action} className="flex flex-col gap-[14px] rounded-md border border-gray-200 bg-layer p-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-col gap-[14px] rounded-md border border-gray-200 bg-layer p-[14px]">
       <input type="hidden" name="id" value={car.id} />
       <Field label="Car model" name="model" defaultValue={car.model} placeholder="Maruti Ertiga" required />
       <Field label="Number plate" name="number" defaultValue={car.number} placeholder="BR 44 CD 5678" autoCapitalize="characters" required />
@@ -151,7 +152,7 @@ export function ReuploadForm({
   const [state, action, pending] = useActionState<ActionState, FormData>(sendAgain, undefined);
   const [photo, setPhoto] = useState(false);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <input type="hidden" name="kind" value={kind} />
       {car && <input type="hidden" name="car" value={car} />}
       <UploadBox label={label} hint={hint} name="file" camera={camera} onPhoto={setPhoto} />

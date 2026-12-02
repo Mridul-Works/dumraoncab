@@ -1,14 +1,16 @@
 import Link from "next/link";
-import { site, services, routes } from "@/lib/site";
+import { site, services } from "@/lib/site";
+import { getCatalog } from "@/lib/catalog";
 
-export default function Footer() {
+export default async function Footer() {
+  const { routes } = await getCatalog();
   return (
     <footer className="pb-24 pt-14 text-sm text-secondary md:pb-14">
       <div className="mx-auto grid max-w-6xl gap-10 px-5 md:grid-cols-2 md:px-8 lg:grid-cols-[1.4fr_1fr_1fr_1.2fr]">
         <div>
           <Link href="/" className="flex items-center gap-2.5">
-            <span className="grid size-9 place-items-center rounded-[10px] bg-brand">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <span className="grid size-9 place-items-center rounded-[10px] bg-brand text-white">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
                 <path d="M5 16 L5 12 Q5 10 7 10 L17 10 Q19 10 19 12 L19 16" />
                 <path d="M7 10 L8.5 6.5 Q9 5.5 10 5.5 L14 5.5 Q15 5.5 15.5 6.5 L17 10" />
                 <circle cx="8" cy="16.5" r="1.6" />

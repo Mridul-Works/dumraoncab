@@ -3,6 +3,8 @@
 // (/driver) or are added by staff (/admin/vendors/new); staff check their
 // documents and approve, reject or suspend them (Figma Flow 6 + Flow 10).
 
+import type { DriverTrip } from "./bookingTypes";
+
 export type VendorKind = "owner" | "driver";
 
 // pending → approved → (suspended ↔ approved); pending → rejected.
@@ -88,7 +90,7 @@ export type Vendor = {
     statusAt?: string;
     statusBy?: string;
     suspendedUntil?: string | null;
-    moved?: { bookingId: string; vendorId?: string; vendorCarId?: string; driverName?: string; driverMobile?: string }[];
+    moved?: { bookingId: string; vendorId?: string; vendorCarId?: string; driverName?: string; driverMobile?: string; trip?: DriverTrip }[];
   };
 };
 

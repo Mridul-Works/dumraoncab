@@ -31,7 +31,7 @@ export async function login(_prev: LoginState, formData: FormData): Promise<Logi
   const until = await lockedUntil();
   if (until) return { error: pausedMessage(until), email, lockedUntil: until };
 
-  if (!credentialsMatch(email, password)) {
+  if (!(await credentialsMatch(email, password))) {
     // Slow down guessing.
     await new Promise((r) => setTimeout(r, 800));
     const left = await recordFailedSignIn();
@@ -85,12 +85,16 @@ export async function saveBookingDetails(_prev: BookingSaveState, formData: Form
     return { conflict: { status: before.status, at: before.updatedAt ?? "" } };
   }
   const swapsVendor = Boolean(carId && before?.vendorId);
+  // A different one of our cars: the old car's driver isn't driving it (the
+  // WhatsApp and PDF would name the wrong person). Assign a driver again.
+  const swapsOwnCar = Boolean(carId && before.carId && carId !== before.carId && !before.vendorId);
 
   const saved = await updateBooking(id, {
     quote: money(formData, "quote") || undefined,
     people: people || undefined,
     carId: carId || undefined,
     ...(swapsVendor ? { vendorId: undefined, vendorCarId: undefined, driverName: undefined, driverMobile: undefined, trip: undefined } : {}),
+    ...(swapsOwnCar ? { driverName: undefined, driverMobile: undefined } : {}),
     adminNote: field(formData, "adminNote", 1000),
     // Reopening a cancelled booking clears the reason.
     ...(BOOKING_STATUSES.includes(status) ? { status, ...(status !== "cancelled" ? { cancelReason: undefined } : {}) } : {}),
@@ -133,6 +137,9 @@ export async function assignBooking(id: string, input: AssignInput): Promise<{ o
     if (!vendor || vendor.status !== "approved") return { error: "That vendor is no longer approved." };
     if (!car) return { error: "That car is no longer on the vendor's list." };
     const sameVendor = booking.vendorId === vendor.id && booking.vendorCarId === car.id;
+    // Keep a trip the driver already took; anything else (new vendor, or a
+    // re-send after a decline or a lapsed request) is offered afresh.
+    const keepTrip = sameVendor && booking.trip && !["offered", "declined"].includes(booking.trip.stage);
     await updateBooking(id, {
       vendorId: vendor.id,
       vendorCarId: car.id,
@@ -141,7 +148,7 @@ export async function assignBooking(id: string, input: AssignInput): Promise<{ o
       driverName: vendor.name,
       driverMobile: vendor.mobile,
       // A new vendor gets the trip offered in the driver app.
-      trip: sameVendor ? booking.trip : { stage: "offered" },
+      trip: keepTrip ? booking.trip : { stage: "offered", offeredAt: new Date().toISOString() },
     });
   }
   refreshAdmin();

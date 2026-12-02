@@ -5,7 +5,7 @@ import { DetailsForm } from "@/components/driver/JoinForms";
 import { initials } from "@/components/driver/format";
 import { ProgressSteps } from "@/components/driver/fields";
 import { Body, Screen, TopBar } from "@/components/driver/ui";
-import { uploadDoc } from "@/app/driver/actions";
+import { signOut, uploadDoc } from "@/app/driver/actions";
 import { requireJoining } from "../join";
 
 export const metadata: Metadata = { title: "Your details" };
@@ -16,7 +16,15 @@ export default async function DetailsPage() {
   return (
     <Screen>
       <Body>
-        <TopBar title="Your details" back="/driver/welcome" />
+        <TopBar
+          title="Your details"
+          right={
+            // Back to Welcome just bounced here while signed in; let them leave (wrong number, not now).
+            <form action={signOut}>
+              <button type="submit" className="type-ui text-link hover:text-link-hover">Sign out</button>
+            </form>
+          }
+        />
         <ProgressSteps at={1} label="Next: your documents" />
         <div className="flex items-center gap-[14px]">
           <span className="grid size-[64px] shrink-0 place-items-center rounded-full bg-brand type-h4 text-on-color">{initials(draft.name || "")}</span>

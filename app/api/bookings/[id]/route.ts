@@ -28,6 +28,17 @@ export async function PATCH(request: Request, { params }: Ctx) {
     patch.status = body.status as Booking["status"];
   }
   if (typeof body.adminNote === "string") patch.adminNote = body.adminNote.trim().slice(0, 1000);
+  // Add or take back one line of the internal note against its *current* text, so
+  // an edit made elsewhere meanwhile isn't overwritten by a stale copy.
+  const appendLine = typeof body.appendNote === "string" ? body.appendNote.trim().slice(0, 300) : "";
+  const removeLine = typeof body.removeNoteLine === "string" ? body.removeNoteLine.trim() : "";
+  const noteEdit = appendLine || removeLine
+    ? (b: Booking) => {
+        const lines = (b.adminNote ?? "").split("\n").filter((l) => !removeLine || l.trim() !== removeLine);
+        if (appendLine) lines.push(appendLine);
+        b.adminNote = lines.filter((l) => l.trim()).join("\n").slice(0, 1000);
+      }
+    : undefined;
   const text = (key: "cancelReason" | "driverName" | "driverMobile" | "vendorId" | "vendorCarId", max: number) => {
     const v = body[key];
     if (typeof v === "string") patch[key] = v.trim().slice(0, max) || undefined;
@@ -37,11 +48,11 @@ export async function PATCH(request: Request, { params }: Ctx) {
   text("driverMobile", 20);
   text("vendorId", 64);
   text("vendorCarId", 64);
-  if (Object.keys(patch).length === 0) {
+  if (Object.keys(patch).length === 0 && !noteEdit) {
     return NextResponse.json({ ok: false, error: "Nothing to update." }, { status: 400 });
   }
 
-  const booking = await updateBooking(id, patch);
+  const booking = await updateBooking(id, patch, { edit: noteEdit });
   if (!booking) return NextResponse.json({ ok: false, error: "Booking not found." }, { status: 404 });
   return NextResponse.json({ ok: true, booking });
 }

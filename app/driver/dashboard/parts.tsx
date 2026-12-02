@@ -3,7 +3,7 @@ import { CancelAlert, type OfferView } from "@/components/driver/Today";
 import { dayChip, fmtDay, fmtTime, inr, when } from "@/components/driver/format";
 import { Body, LinkBtn, Route, Screen, Spacer, Tag } from "@/components/driver/ui";
 import { SubmitBtn } from "@/components/driver/SubmitBtn";
-import { closeCancelled } from "@/app/driver/actions";
+import { closeCancelled, closeMoved } from "@/app/driver/actions";
 import { isOffer, isOfferExpired, isRunning, offerDeadline, offeredAt, officeContact, routeDistance } from "@/lib/driverTrips";
 import { istDate, tripKey, type Booking } from "@/lib/bookingTypes";
 
@@ -21,7 +21,8 @@ export const sortTrips = (list: Booking[]) => [...list].sort((a, b) => tripKey(a
 // while off duty or paused: booked trips stay, new ones stop.
 export async function offerFor(bookings: Booking[], on: boolean): Promise<OfferView | undefined> {
   if (!on) return undefined;
-  const offer = bookings.filter(isOffer).sort((a, b) => offeredAt(a).localeCompare(offeredAt(b)))[0];
+  const now = Date.now();
+  const offer = bookings.filter((b) => isOffer(b) && !isOfferExpired(b, now)).sort((a, b) => offeredAt(a).localeCompare(offeredAt(b)))[0];
   if (!offer) return undefined;
   const office = await officeContact();
   return {
@@ -58,6 +59,37 @@ export function NextTripCard({ b, tags = false }: { b: Booking; tags?: boolean }
       ) : null}
       <LinkBtn href={`/driver/trip/${b.id}`}>{running ? "Continue trip" : "View trip"}</LinkBtn>
     </div>
+  );
+}
+
+// Trip moved — the office gave a trip this driver had taken to someone else.
+// Same full screen as a cancellation, so the driver doesn't go to the pickup.
+export function MovedAway({ b, officeTel }: { b: Booking; officeTel: string }) {
+  const close = closeMoved.bind(null, b.id);
+  return (
+    <Screen>
+      <Body>
+        <Spacer />
+        <div role="alert" className="flex flex-col items-center gap-[10px] text-center">
+          <span className="grid size-[64px] place-items-center rounded-full bg-tag-amber text-primary">
+            <Icon name="arrow-right" size={28} />
+          </span>
+          <h1 className="type-h2 text-primary">Trip moved</h1>
+          <p className="type-body-md text-secondary">
+            {`The office gave ${[when(b).replace(" · ", ", "), [b.from, b.to].filter(Boolean).map(place).join(" to ")].filter(Boolean).join(", ")} to another driver. Don’t go to the pickup.`}
+          </p>
+          <Tag>You are free for new trips</Tag>
+        </div>
+        <Spacer />
+        <form action={close}>
+          <SubmitBtn busy="Opening…">Back to dashboard</SubmitBtn>
+        </form>
+        <LinkBtn href={officeTel} icon="phone" variant="ghost">
+          Call the office
+        </LinkBtn>
+      </Body>
+      <CancelAlert id={b.id} moved />
+    </Screen>
   );
 }
 

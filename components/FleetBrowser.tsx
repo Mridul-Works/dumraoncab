@@ -4,7 +4,7 @@ import { useRef, useState } from "react";
 import Image from "next/image";
 import type { Vehicle } from "@/lib/catalog";
 import { optimisableImage } from "@/lib/catalogTypes";
-import { waLink } from "@/lib/site";
+import { ownFleetNote, waLink } from "@/lib/site";
 
 const filters = ["All cars", "SUV", "MUV", "Compact SUV", "Hatchback", "Utility"] as const;
 
@@ -12,7 +12,10 @@ export default function FleetBrowser({ vehicles: fleet }: { vehicles: Vehicle[] 
   const [active, setActive] = useState<(typeof filters)[number]>("All cars");
   const track = useRef<HTMLDivElement>(null);
 
+  // Hide a category chip when no shown car is in it (e.g. the only MUV hidden in the admin).
+  const chips = filters.filter((f) => f === "All cars" || fleet.some((v) => v.category === f));
   const visible = active === "All cars" ? fleet : fleet.filter((v) => v.category === active);
+  const allOwn = fleet.length > 0 && fleet.every((v) => v.verified);
 
   function scroll(dir: 1 | -1) {
     track.current?.scrollBy({ left: dir * 320, behavior: "smooth" });
@@ -22,7 +25,7 @@ export default function FleetBrowser({ vehicles: fleet }: { vehicles: Vehicle[] 
     <div>
       {/* Category filters */}
       <div className="flex flex-wrap items-center justify-center gap-2.5" role="group" aria-label="Filter cars by category">
-        {filters.map((f) => (
+        {chips.map((f) => (
           <button
             key={f}
             type="button"
@@ -117,10 +120,9 @@ export default function FleetBrowser({ vehicles: fleet }: { vehicles: Vehicle[] 
         ))}
       </div>
 
-      <p className="mt-4 text-center text-sm text-secondary">
-        Every car above is our own, garaged in Dumraon — cleaned before pickup, comprehensively insured
-        and driven by a police-verified chauffeur.
-      </p>
+      {allOwn && (
+        <p className="mt-4 text-center text-sm text-secondary">{ownFleetNote}</p>
+      )}
     </div>
   );
 }

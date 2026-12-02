@@ -5,7 +5,7 @@ import HeroBooking from "@/components/HeroBooking";
 import Reveal from "@/components/Reveal";
 import { CtaBand, SectionHead } from "@/components/ui";
 import { getCatalog } from "@/lib/catalog";
-import { faqs, services, site, steps, waLink } from "@/lib/site";
+import { faqs, services, site, steps, waLink, whyUs, yearsInBusiness } from "@/lib/site";
 
 const faqJsonLd = {
   "@context": "https://schema.org",
@@ -140,17 +140,10 @@ export default async function HomePage() {
       <section className="mx-auto max-w-6xl px-5 py-16 md:px-8 md:py-20">
         <SectionHead
           eyebrow="Why riders stay"
-          title="Ten years of showing up on time"
+          title={`${yearsInBusiness()} years of showing up on time`}
         />
         <Reveal className="mt-10 grid gap-x-10 gap-y-8 sm:grid-cols-2 lg:grid-cols-3">
-          {[
-            ["Fixed fare before pickup", "The quote you get on WhatsApp is the fare you pay. Tolls at actuals, receipts shared."],
-            ["Verified local drivers", "Police-verified, background-checked drivers who know every road in Buxar district."],
-            ["Genuinely 24/7", "Night trains, dawn flights, emergencies — we have answered the phone at every hour since 2014."],
-            ["100+ vehicles, one call", "From a hatchback to a 20-car wedding convoy, capacity is never the problem."],
-            ["Clean, insured cars", "Every vehicle is comprehensively insured and cleaned before your pickup."],
-            ["Pay after the trip", "Cash or UPI when you arrive. No app wallets, no advance for regular bookings."],
-          ].map(([title, text]) => (
+          {whyUs.map(([title, text]) => (
             <div key={title} className="border-l-2 border-brand pl-4">
               <h3 className="font-display text-base font-semibold text-primary">{title}</h3>
               <p className="mt-1.5 text-sm leading-relaxed text-secondary">{text}</p>

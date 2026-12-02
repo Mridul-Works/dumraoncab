@@ -3,6 +3,7 @@
 import { useActionState, useState } from "react";
 import { requestCode, type ActionState } from "@/app/driver/actions";
 import { Field } from "./fields";
+import { keepValues } from "./keepForm";
 import { Busy, btnClass, Spacer } from "./ui";
 
 // Client parts of the app-level screens: 10.54 Update the app and
@@ -33,7 +34,7 @@ export function UpdateNowButton() {
 export function SignInAgainForm({ mobile, footer }: { mobile: string; footer: React.ReactNode }) {
   const [state, action, pending] = useActionState<ActionState, FormData>(requestCode, undefined);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[20px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[20px]">
       <Field
         label="Mobile number"
         icon="phone"

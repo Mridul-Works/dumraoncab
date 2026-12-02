@@ -89,7 +89,7 @@ export function TestimonialGrid() {
     <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
       {/* Feature quote on deep green */}
       <figure className="flex flex-col rounded-[18px] bg-brand-deep p-7 text-on-color md:p-10">
-        <div className="text-gold" aria-label="5 star rating" style={{ letterSpacing: "2px" }}>★★★★★</div>
+        <div className="text-gold" role="img" aria-label="5 star rating" style={{ letterSpacing: "2px" }}>★★★★★</div>
         <blockquote className="mt-5 flex-1 font-display text-xl font-medium leading-snug tracking-tight text-balance md:text-2xl">
           &ldquo;{feature.quote}&rdquo;
         </blockquote>

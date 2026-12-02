@@ -7,11 +7,12 @@ import { AutoRefresh, AvailableSwitch, OfferSheet } from "@/components/driver/To
 import { CardSkeleton, StatsSkeleton } from "@/components/driver/Skeleton";
 import { carLine, clockOf, docShort, expiredDoc, expiringDoc, firstName, fmtDay, fmtLong, fmtShort, greeting, inr } from "@/components/driver/format";
 import { Art, Body, LinkBtn, Notice, Screen, Spacer } from "@/components/driver/ui";
-import { getPrefs, isActive, isUnseenCancel, listMyBookings, officeContact, requireApproved, weekOf } from "@/lib/driverTrips";
+import { OutboxSync } from "@/components/driver/Trip";
+import { getPrefs, isActive, isUnseenCancel, listMovedAway, listMyBookings, officeContact, requireApproved, weekOf } from "@/lib/driverTrips";
 import { listEntriesForVendor } from "@/lib/journal";
 import type { Booking } from "@/lib/bookingTypes";
 import type { Vendor } from "@/lib/vendorTypes";
-import { Cancelled, NextTripCard, offerFor, sortTrips, todayLong } from "./parts";
+import { Cancelled, MovedAway, NextTripCard, offerFor, sortTrips, todayLong } from "./parts";
 
 export const metadata: Metadata = { title: "Dashboard" };
 
@@ -21,10 +22,11 @@ export const metadata: Metadata = { title: "Dashboard" };
 // show here too, so the driver sees them wherever the app opens.
 export default async function DashboardPage() {
   const { vendor } = await requireApproved();
-  const [bookings, prefs] = await Promise.all([listMyBookings(vendor.id), getPrefs(vendor.id)]);
+  const [bookings, prefs, moved] = await Promise.all([listMyBookings(vendor.id), getPrefs(vendor.id), listMovedAway(vendor.id)]);
 
   const cancelled = bookings.find(isUnseenCancel);
   if (cancelled) return <Cancelled b={cancelled} />;
+  if (moved[0]) return <MovedAway b={moved[0]} officeTel={(await officeContact()).tel} />;
 
   const expired = expiredDoc(vendor);
   const paused = vendor.status === "suspended" || !!expired;
@@ -38,6 +40,7 @@ export default async function DashboardPage() {
 
   return (
     <Screen tabs="dashboard">
+      <OutboxSync owner={vendor.id} />
       <Body className={paused ? "gap-[14px] pt-[16px] pb-[24px]" : "gap-[16px] pt-[16px] pb-[20px]"}>
         <div className="flex flex-col">
           <h1 className="type-h3 text-primary">{firstDay && !paused ? `Welcome, ${name}` : `${greeting()}, ${name}`}</h1>

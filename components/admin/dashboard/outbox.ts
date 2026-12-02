@@ -95,8 +95,10 @@ export async function sendChange(change: Omit<PendingChange, "at" | "method">): 
 let flushing: Promise<PendingChange[]> | null = null;
 
 // Send everything waiting. Returns the changes that went out; anything that
-// still can't reach the server stays queued. Changes the server refuses
-// (deleted booking, signed out) are dropped so they don't block the queue.
+// still can't reach the server stays queued. Signed out (401): everything stays
+// queued and goes out after the next sign-in, when the panel mounts and flushes
+// again. Changes the server refuses (deleted booking, bad data) are dropped so
+// they don't block the queue.
 export function flushOutbox(): Promise<PendingChange[]> {
   if (flushing) return flushing;
   flushing = (async () => {
@@ -104,6 +106,7 @@ export function flushOutbox(): Promise<PendingChange[]> {
     for (const c of readOutbox()) {
       try {
         const res = await request(c);
+        if (res.status === 401) break;
         dropFromOutbox(c.key);
         if (res.ok) sent.push(c);
       } catch {

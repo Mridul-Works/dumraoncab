@@ -34,7 +34,8 @@ export default async function BookingsPage() {
           trips: v.trips,
           cars: v.cars.map((c) => ({ id: c.id, model: c.model, number: c.number, seats: c.seats })),
         }))}
-        office={`+91 ${company.phoneDisplay}`}
+        // The Company profile's WhatsApp sign-off (Figma 8), else the office number.
+        office={company.whatsappSignoff?.trim() || `+91 ${company.phoneDisplay}`}
         journaled={journaled}
         today={istDate()}
         now={istTime()}

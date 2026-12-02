@@ -17,6 +17,7 @@ import {
 } from "@/app/driver/actions";
 import { UploadBox } from "./camera";
 import { BigNumber, CheckRow, RadioRow, toNumber } from "./fields";
+import { keepValues } from "./keepForm";
 import { inr, num } from "./format";
 import { qrMatrix, upiLink } from "./qr";
 import { EXPENSE_KINDS, meterProblem } from "./rules";
@@ -144,16 +145,20 @@ export function StartForm({ id, last }: { id: string; last?: number }) {
   const [state, action, pending] = useActionState<ActionState, FormData>(startTrip, undefined);
   const [km, setKm] = useState("");
   const [photo, setPhoto] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
   const value = toNumber(km);
   const problem = value ? meterProblem(value, last) : null;
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <input type="hidden" name="id" value={id} />
       <h1 className="type-h2 text-primary">Odometer now</h1>
       <p className="type-body-md text-secondary">Type the km shown on the meter before you leave.</p>
       <BigNumber name="km" label="Odometer now, in km" value={km} onChange={setKm} suffix="km" error={!!problem} />
       {problem ? (
-        <CheckLine tone="error">{problem}</CheckLine>
+        <>
+          <CheckLine tone="error">{problem}</CheckLine>
+          <CheckRow name="meterConfirmed" label="I checked — the meter really shows this" checked={confirmed} onChange={setConfirmed} />
+        </>
       ) : last != null ? (
         <CheckLine>{`Last trip ended at ${num(last)} km`}</CheckLine>
       ) : null}
@@ -167,7 +172,7 @@ export function StartForm({ id, last }: { id: string; last?: number }) {
       />
       <Err state={state} />
       <Spacer />
-      <button type="submit" disabled={pending || !value || !!problem || !photo} className={btnClass("primary")}>
+      <button type="submit" disabled={pending || !value || (!!problem && !confirmed) || !photo} className={btnClass("primary")}>
         <Busy on={pending} text="Starting…">Start and go to pickup</Busy>
       </button>
     </form>
@@ -324,7 +329,7 @@ export function ExpenseButton({ id, variant = "half" }: { id: string; variant?: 
         </button>
       )}
       <Sheet open={open} onClose={() => setOpen(false)} label="Add expense" title="Add expense">
-        <form action={action} className="flex flex-col gap-[16px]">
+        <form action={action} onSubmit={keepValues(action)} className="flex flex-col gap-[16px]">
           <input type="hidden" name="id" value={id} />
           <input type="hidden" name="kind" value={kind} />
           <div className="flex gap-[8px]" role="radiogroup" aria-label="Expense type">
@@ -384,7 +389,7 @@ export function EndForm({
   const bad = !!value && run <= 0;
   const total = expenses.reduce((s, x) => s + x.amount, 0);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <input type="hidden" name="id" value={id} />
       <div className="flex flex-col gap-[6px]">
         <span className="type-ui text-primary">Odometer now</span>
@@ -485,7 +490,7 @@ export function PaymentForm({
   const got = toNumber(cash);
 
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="method" value={method} />
       <div className="flex flex-col gap-[4px] rounded-md border border-gray-200 bg-layer p-[16px]">
@@ -507,8 +512,8 @@ export function PaymentForm({
             <span className={`size-[10px] shrink-0 rounded-full ${late ? "bg-inverse" : "animate-pulse bg-warning-500"}`} />
             <span className={`flex-1 type-body-sm ${late ? "text-primary" : "text-secondary"}`}>
               {late
-                ? `Not paid after 5 min. Ask ${customer} to check his UPI app, or pick Cash.`
-                : `Waiting for ${inr(due)}. This moves on by itself once paid.`}
+                ? `Not paid after 5 min. Ask ${customer} to check their UPI app, or pick Cash.`
+                : `Waiting for ${inr(due)}. Tap “Customer has paid” once you see it.`}
             </span>
           </div>
         </div>
@@ -544,7 +549,9 @@ export function PaymentForm({
 
 const QUEUE = "dc-driver-outbox";
 
-type Outbox = { id: string; note: string }[];
+// `owner` = the driver (vendor id) who queued it: on a shared phone, another
+// driver's sync must neither send nor drop it.
+type Outbox = { id: string; note: string; owner?: string }[];
 
 function readQueue(): Outbox {
   try {
@@ -562,14 +569,21 @@ function writeQueue(q: Outbox) {
 }
 
 // Sends trips saved while offline as soon as the phone is back online (10.38).
-export function OutboxSync() {
+// Mounted on Dashboard, Today and the trip screens, so it runs wherever the app is reopened.
+export function OutboxSync({ owner }: { owner: string }) {
   const router = useRouter();
   useEffect(() => {
     const flush = async () => {
       const q = readQueue();
       if (!q.length || !navigator.onLine) return;
       const left: Outbox = [];
+      let sent = false;
       for (const item of q) {
+        if (item.owner && item.owner !== owner) {
+          left.push(item);
+          continue;
+        }
+        sent = true;
         try {
           const res = await sendToOffice(item.id, item.note);
           if (res?.error && res.error !== "Trip not found.") left.push(item);
@@ -577,18 +591,19 @@ export function OutboxSync() {
           left.push(item);
         }
       }
+      if (!sent) return;
       writeQueue(left);
       if (left.length < q.length) router.refresh();
     };
     void flush();
     window.addEventListener("online", flush);
     return () => window.removeEventListener("online", flush);
-  }, [router]);
+  }, [router, owner]);
   return null;
 }
 
 // 10.36 Check and send (the note + button), and 10.38 when offline.
-export function SendForm({ id, offlineDone }: { id: string; offlineDone: React.ReactNode }) {
+export function SendForm({ id, owner, offlineDone }: { id: string; owner: string; offlineDone: React.ReactNode }) {
   const router = useRouter();
   const [note, setNote] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -598,7 +613,7 @@ export function SendForm({ id, offlineDone }: { id: string; offlineDone: React.R
   function send() {
     setError(null);
     if (!navigator.onLine) {
-      writeQueue([...readQueue().filter((q) => q.id !== id), { id, note }]);
+      writeQueue([...readQueue().filter((q) => q.id !== id), { id, note, owner }]);
       setQueued(true);
       return;
     }
@@ -608,7 +623,7 @@ export function SendForm({ id, offlineDone }: { id: string; offlineDone: React.R
         if (res?.error) setError(res.error);
         else router.push(`/driver/trip/${id}?step=done`);
       } catch {
-        writeQueue([...readQueue().filter((q) => q.id !== id), { id, note }]);
+        writeQueue([...readQueue().filter((q) => q.id !== id), { id, note, owner }]);
         setQueued(true);
       }
     });
@@ -663,7 +678,7 @@ export function FixForm({ id, target, label, hint, needsPhoto, footnote }: { id:
   const [state, action, pending] = useActionState<ActionState, FormData>(resendFixed, undefined);
   const [photo, setPhoto] = useState(false);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[14px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[14px]">
       <input type="hidden" name="id" value={id} />
       <input type="hidden" name="target" value={target} />
       {needsPhoto ? (

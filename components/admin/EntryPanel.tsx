@@ -259,7 +259,10 @@ export default function EntryPanel({
   const carErr = tried && !f.carId;
   const fareErr = tried && f.fare.trim() === "";
 
-  const totalKm = num(f.km) * (f.roundTrip ? 2 : 1);
+  // An odd round-trip total (45 km) shows as 23 one way; untouched, keep the stored
+  // total rather than re-saving it as 46.
+  const untouchedRound = !!entry?.roundTrip && f.roundTrip && entry.km != null && f.km === String(Math.round(entry.km / 2));
+  const totalKm = untouchedRound ? entry!.km! : num(f.km) * (f.roundTrip ? 2 : 1);
   const hasMoney = f.fare.trim() !== "" || f.fuel.trim() !== "" || f.driverCut.trim() !== "";
   const net = num(f.fare) - num(f.fuel) - num(f.driverCut);
   const pristine = !entry && !f.bookingId && !f.customer && !f.to && !f.carId && !hasMoney && !f.note;

@@ -141,7 +141,11 @@ export async function approveDriverEntry(_prev: FormState, formData: FormData): 
   const booking = entry.bookingId ? await getBooking(entry.bookingId) : undefined;
   if (booking) {
     const patch: Parameters<typeof updateBooking>[1] = {};
-    if (booking.trip) patch.trip = { ...booking.trip, approved: true, officeNote: undefined };
+    if (booking.trip) {
+      patch.trip = { ...booking.trip, approved: true, officeNote: undefined };
+      // Cash trips: ticking "has handed over the cash" clears it from the driver's Earnings.
+      if (booking.trip.payment === "cash" && formData.get("cashIn") === "on") patch.trip.cashHandedOver = true;
+    }
     if (booking.status === "new" || booking.status === "contacted" || booking.status === "confirmed") {
       was = booking.status;
       patch.status = "completed";

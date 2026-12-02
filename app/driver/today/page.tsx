@@ -5,10 +5,11 @@ import { AutoRefresh, OfferSheet } from "@/components/driver/Today";
 import { bookingRef } from "@/components/admin/BookingFormat";
 import { dayChip, expiredDoc, fmtTime, num, when } from "@/components/driver/format";
 import { Art, Banner, Body, Screen, Spacer } from "@/components/driver/ui";
-import { getPrefs, isActive, isDoneToday, isRunning, isUnseenCancel, listMyBookings, requireApproved } from "@/lib/driverTrips";
+import { OutboxSync } from "@/components/driver/Trip";
+import { getPrefs, isActive, isDoneToday, isRunning, isUnseenCancel, listMovedAway, listMyBookings, officeContact, requireApproved } from "@/lib/driverTrips";
 import { listEntriesForVendor } from "@/lib/journal";
 import type { Booking } from "@/lib/bookingTypes";
-import { Cancelled, NextTripCard, offerFor, place, sortTrips, todayLong } from "../dashboard/parts";
+import { Cancelled, MovedAway, NextTripCard, offerFor, place, sortTrips, todayLong } from "../dashboard/parts";
 
 export const metadata: Metadata = { title: "Today" };
 
@@ -18,11 +19,12 @@ export const metadata: Metadata = { title: "Today" };
 // lives on the Dashboard (10.18).
 export default async function TodayPage() {
   const { vendor } = await requireApproved();
-  const [bookings, prefs, entries] = await Promise.all([listMyBookings(vendor.id), getPrefs(vendor.id), listEntriesForVendor(vendor.id)]);
+  const [bookings, prefs, entries, moved] = await Promise.all([listMyBookings(vendor.id), getPrefs(vendor.id), listEntriesForVendor(vendor.id), listMovedAway(vendor.id)]);
 
   // 10.47: shown full screen so it is not missed.
   const cancelled = bookings.find(isUnseenCancel);
   if (cancelled) return <Cancelled b={cancelled} />;
+  if (moved[0]) return <MovedAway b={moved[0]} officeTel={(await officeContact()).tel} />;
 
   const paused = vendor.status === "suspended" || !!expiredDoc(vendor);
   const offer = await offerFor(bookings, !paused && (prefs.available ?? true));
@@ -39,6 +41,7 @@ export default async function TodayPage() {
 
   return (
     <Screen tabs="today">
+      <OutboxSync owner={vendor.id} />
       <Body className="gap-[16px] pt-[16px] pb-[20px]">
         <div className="flex flex-col">
           <h1 className="type-h3 text-primary">Today</h1>

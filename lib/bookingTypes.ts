@@ -35,6 +35,9 @@ export type Booking = {
   cancelReason?: string; // Figma 3.7
   // Driver app progress once a vendor is assigned (Figma Flow 10).
   trip?: DriverTrip;
+  // The office moved a trip the driver had already taken to someone else; that
+  // driver sees a "Trip moved" notice once (lib/store.ts sets it on reassignment).
+  movedFrom?: { vendorId: string; at: string; seen?: boolean };
 };
 
 // Driver-side trip state, written by the driver app (/driver).
@@ -44,6 +47,7 @@ export type DriverTrip = {
   stage: DriverTripStage;
   declineReason?: string;
   startKm?: number;
+  meterConfirmed?: boolean; // start reading didn't fit the last trip; driver confirmed it (flagged in the diary)
   endKm?: number;
   startedAt?: string;
   endedAt?: string;

@@ -16,7 +16,10 @@ export default async function CodePage() {
   if (!mobile) redirect("/driver/sign-in");
   // Development only: there is no SMS provider, so the code is shown here.
   const devCode = SHOW_CODE_ON_SCREEN ? jar.get("dc_driver_dev")?.value : undefined;
-  const [resendIn, blockedMin, office] = await Promise.all([resendWait(mobile), sendBlockedMinutes(mobile), officeContact()]);
+  // "Too many codes asked" only when the last send was actually refused — right
+  // after a successful 5th send the hourly limit is reached but a code is on its way.
+  const refused = jar.has("dc_driver_blocked");
+  const [resendIn, blockedMin, office] = await Promise.all([resendWait(mobile), refused ? sendBlockedMinutes(mobile) : 0, officeContact()]);
   return (
     <Screen tone="white">
       <Body className="gap-[20px] pt-[16px] pb-[20px]">

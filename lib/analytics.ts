@@ -154,7 +154,8 @@ export function buildTrips(entries: JournalRecord[], bookings: Booking[]): Trip[
     cost: e.fuel + e.driverCut,
     km: e.km ?? 0,
     carId: e.carId,
-    vendorId: e.bookingId ? bookings.find((b) => b.id === e.bookingId)?.vendorId : undefined,
+    // The driver who logged it; office entries take the booking's vendor.
+    vendorId: e.vendorId ?? (e.bookingId ? bookings.find((b) => b.id === e.bookingId)?.vendorId : undefined),
     route: routeOf(e.from, e.to),
     counted: e.fare > 0 || !!e.bookingId || !!e.customer,
   }));
@@ -229,7 +230,8 @@ export function computeReport(range: Range, data: { bookings: Booking[]; entries
   // Earnings by car (own fleet).
   const carMap = new Map<string, { trips: number; km: number; net: number }>();
   for (const t of trips) {
-    if (!t.carId) continue;
+    // Vendor trips run in the vendor's own car — they belong under Vendors, not here.
+    if (!t.carId || t.vendorId) continue;
     const c = carMap.get(t.carId) ?? { trips: 0, km: 0, net: 0 };
     if (t.counted) c.trips++;
     c.km += t.km;
@@ -310,12 +312,13 @@ export async function loadReport(range: Range): Promise<Report> {
 
 // The data behind the CSV export: bookings and trip-log entries in the range.
 export async function loadRangeRows(range: Range) {
-  const [bookings, entries, cars] = await Promise.all([listBookings(), listEntries(), listCars()]);
+  const [bookings, entries, cars, vendors] = await Promise.all([listBookings(), listEntries(), listCars(), listVendors()]);
   const inRange = (d: string) => d >= range.from && d <= range.to;
   return {
     bookings: bookings.filter((b) => inRange(b.date || istDate(b.createdAt))),
     entries: entries.filter((e) => inRange(e.date)).map((e) => ({ ...e, net: entryNet(e) })),
     cars,
+    vendors,
   };
 }
 

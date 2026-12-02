@@ -203,10 +203,13 @@ export async function resendWait(input: string): Promise<number> {
 
 /* -------------------------------- sessions -------------------------------- */
 
-export type DriverSession = { mobile: string }; // 10 digits
+export type DriverSession = { mobile: string; phone?: string }; // mobile = 10 digits; phone = this sign-in's phone id
 
 export async function startDriverSession(mobile: string): Promise<void> {
-  const payload = Buffer.from(JSON.stringify({ m: mobile, exp: Date.now() + SESSION_DAYS * 86400000 })).toString("base64url");
+  // The phone id is signed into the session itself, so deleting the
+  // dc_driver_phone cookie can't get round "one phone at a time".
+  const phone = await claimPhone(mobile);
+  const payload = Buffer.from(JSON.stringify({ m: mobile, p: phone, exp: Date.now() + SESSION_DAYS * 86400000 })).toString("base64url");
   const token = `${payload}.${hmac(await sessionKey(), payload)}`;
   (await cookies()).set(DRIVER_COOKIE, token, {
     httpOnly: true,
@@ -215,7 +218,6 @@ export async function startDriverSession(mobile: string): Promise<void> {
     path: "/",
     maxAge: SESSION_DAYS * 86400,
   });
-  await claimPhone(mobile);
 }
 
 export async function endDriverSession(): Promise<void> {
@@ -232,14 +234,16 @@ export async function endDriverSession(): Promise<void> {
 // replaced and is no longer valid. Off for the demo driver (everyone trying
 // the demo shares it), on per-instance demo storage (instances would disagree
 // and sign people out at random), and with DRIVER_ONE_PHONE=off. Sessions from
-// before this existed (no phone cookie) stay valid until they expire.
+// before this existed (no phone id) stay valid until they expire (at most
+// SESSION_DAYS). The id is carried in the signed session (and, for sessions
+// signed before that, in the dc_driver_phone cookie).
 export const DRIVER_PHONE_COOKIE = "dc_driver_phone";
 type PhoneRecord = { id: string; at: number }; // at = ms of that sign-in
 const phonesDb = jsonFile<Record<string, PhoneRecord>>("driver-phones.json", () => ({}));
 const onePhone = (mobile: string) => process.env.DRIVER_ONE_PHONE !== "off" && !demoStorage && !(DEMO_SHORTCUT && mobile === DEMO_MOBILE);
 
-async function claimPhone(mobile: string): Promise<void> {
-  if (!onePhone(mobile)) return;
+async function claimPhone(mobile: string): Promise<string | undefined> {
+  if (!onePhone(mobile)) return undefined;
   const id = randomBytes(16).toString("base64url");
   await phonesDb.mutate((all) => {
     all[mobile] = { id, at: Date.now() };
@@ -251,13 +255,14 @@ async function claimPhone(mobile: string): Promise<void> {
     path: "/",
     maxAge: SESSION_DAYS * 86400,
   });
+  return id;
 }
 
 // When this phone's session was replaced by a sign-in on another phone: the
 // time of that sign-in (ms). null = still the current phone.
-async function phoneReplaced(mobile: string): Promise<number | null> {
+async function phoneReplaced(mobile: string, signedPhone?: string): Promise<number | null> {
   if (!onePhone(mobile)) return null;
-  const mine = (await cookies()).get(DRIVER_PHONE_COOKIE)?.value;
+  const mine = signedPhone ?? (await cookies()).get(DRIVER_PHONE_COOKIE)?.value;
   if (!mine) return null;
   const latest = (await phonesDb.read())[mobile];
   return latest && !safeEqual(latest.id, mine) ? latest.at : null;
@@ -268,13 +273,13 @@ async function phoneReplaced(mobile: string): Promise<number | null> {
 export async function replacedSession(): Promise<{ mobile: string; at: string } | null> {
   const s = await signedSession();
   if (!s) return null;
-  const at = await phoneReplaced(s.mobile);
+  const at = await phoneReplaced(s.mobile, s.phone);
   return at == null ? null : { mobile: s.mobile, at: new Date(at).toISOString() };
 }
 
 export async function getDriverSession(): Promise<DriverSession | null> {
   const s = await signedSession();
-  return s && (await phoneReplaced(s.mobile)) == null ? s : null;
+  return s && (await phoneReplaced(s.mobile, s.phone)) == null ? s : null;
 }
 
 // The signed session cookie, without the one-phone check.
@@ -286,7 +291,7 @@ async function signedSession(): Promise<DriverSession | null> {
   try {
     const data = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
     if (typeof data?.exp !== "number" || data.exp < Date.now() || !mobileDigits(String(data.m))) return null;
-    return { mobile: mobileDigits(String(data.m)) };
+    return { mobile: mobileDigits(String(data.m)), phone: typeof data.p === "string" ? data.p : undefined };
   } catch {
     return null;
   }

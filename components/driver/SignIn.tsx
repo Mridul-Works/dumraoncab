@@ -5,13 +5,14 @@ import Link from "next/link";
 import Icon from "@/components/admin/Icon";
 import { confirmCode, requestCode, resendCode, type ActionState } from "@/app/driver/actions";
 import { Field } from "./fields";
+import { keepValues } from "./keepForm";
 import { Busy, btnClass, Spacer } from "./ui";
 
 // Figma 10.2 Sign in
 export function SignInForm() {
   const [state, action, pending] = useActionState<ActionState, FormData>(requestCode, undefined);
   return (
-    <form action={action} className="flex flex-1 flex-col gap-[20px]">
+    <form action={action} onSubmit={keepValues(action)} className="flex flex-1 flex-col gap-[20px]">
       <Field
         label="Mobile number"
         icon="phone"

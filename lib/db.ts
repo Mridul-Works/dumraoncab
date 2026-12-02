@@ -77,19 +77,54 @@ function queued<R>(key: string, run: () => Promise<R>): Promise<R> {
 }
 
 // Serverless instances don't share memory, so Redis writes also take a short
-// lock in Redis itself (released when done, expires after 10 s if a crash).
+// lock in Redis itself (released when done, expires after 30 s if a crash).
+// Released with a compare-and-delete script, so a slow writer whose lock already
+// expired can't delete the lock someone else now holds.
+const RELEASE = 'if redis.call("GET", KEYS[1]) == ARGV[1] then return redis.call("DEL", KEYS[1]) else return 0 end';
 async function withRedisLock<R>(key: string, run: () => Promise<R>): Promise<R> {
   const lock = `${PREFIX}lock:${key}`;
   const id = randomUUID();
   for (let i = 0; ; i++) {
-    if ((await redis("SET", lock, id, "NX", "PX", 10000)) === "OK") break;
+    if ((await redis("SET", lock, id, "NX", "PX", 30000)) === "OK") break;
     if (i > 100) throw new Error("The data is busy. Try again in a moment.");
     await new Promise((r) => setTimeout(r, 50 + Math.random() * 100));
   }
   try {
     return await run();
   } finally {
-    if ((await redis("GET", lock).catch(() => null)) === id) await redis("DEL", lock).catch(() => {});
+    await redis("EVAL", RELEASE, 1, lock, id).catch(() => {});
+  }
+}
+
+// JSON files: the in-memory queue only orders writes inside one Node process.
+// Several processes sharing data/ (PM2 cluster, two containers) also take a lock
+// file next to the data file. A lock left by a crashed process is broken after 30 s.
+const STALE_LOCK_MS = 30000;
+const BUSY = new Set(["EPERM", "EACCES", "EBUSY"]);
+async function withFileLock<R>(file: string, run: () => Promise<R>): Promise<R> {
+  const lock = `${file}.lock`;
+  await fs.mkdir(path.dirname(lock), { recursive: true });
+  for (let i = 0; ; i++) {
+    try {
+      const h = await fs.open(lock, "wx");
+      await h.close();
+      break;
+    } catch (err) {
+      // Windows reports a lock file that is being deleted as EPERM/EACCES: busy too.
+      if (!BUSY.has((err as NodeJS.ErrnoException).code ?? "") && (err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+      const age = await fs.stat(lock).then((s) => Date.now() - s.mtimeMs, () => 0);
+      if (age > STALE_LOCK_MS) {
+        await fs.rm(lock, { force: true });
+        continue;
+      }
+      if (i > 400) throw new Error("The data is busy. Try again in a moment.");
+      await new Promise((r) => setTimeout(r, 25 + Math.random() * 50));
+    }
+  }
+  try {
+    return await run();
+  } finally {
+    await fs.rm(lock, { force: true }).catch(() => {});
   }
 }
 
@@ -103,13 +138,21 @@ export function jsonFile<T>(name: string, fallback: () => T) {
       return raw == null ? fallback() : (JSON.parse(raw) as T);
     }
     await ensureDemoData();
-    try {
-      return JSON.parse(await fs.readFile(file, "utf8")) as T;
-    } catch (err) {
-      // Missing file = nothing saved yet. A corrupt file must NOT read as empty,
-      // or the next write would silently wipe the data.
-      if ((err as NodeJS.ErrnoException).code === "ENOENT") return fallback();
-      throw err;
+    for (let i = 0; ; i++) {
+      try {
+        return JSON.parse(await fs.readFile(file, "utf8")) as T;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException).code ?? "";
+        // Windows: the file is being swapped in by another process's write — retry.
+        if (BUSY.has(code) && i < 50) {
+          await new Promise((r) => setTimeout(r, 20));
+          continue;
+        }
+        // Missing file = nothing saved yet. A corrupt file must NOT read as empty,
+        // or the next write would silently wipe the data.
+        if (code === "ENOENT") return fallback();
+        throw err;
+      }
     }
   }
 
@@ -122,10 +165,19 @@ export function jsonFile<T>(name: string, fallback: () => T) {
     // Write-then-rename so a crash mid-write never leaves a truncated file.
     const tmp = `${file}.${process.pid}.tmp`;
     await fs.writeFile(tmp, JSON.stringify(data, null, 2), "utf8");
-    await fs.rename(tmp, file);
+    // On Windows the rename fails for a moment while another process is reading the file.
+    for (let i = 0; ; i++) {
+      try {
+        await fs.rename(tmp, file);
+        break;
+      } catch (err) {
+        if (!BUSY.has((err as NodeJS.ErrnoException).code ?? "") || i > 50) throw err;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+    }
   }
 
-  const locked = <R>(run: () => Promise<R>) => queued(file, () => (usingRedis ? withRedisLock(name, run) : run()));
+  const locked = <R>(run: () => Promise<R>) => queued(file, () => (usingRedis ? withRedisLock(name, run) : withFileLock(file, run)));
 
   // Serialised read-modify-write: `fn` edits the data in place and the result
   // is saved atomically.

@@ -61,11 +61,12 @@ export function deleteCar(id: string) {
 }
 
 // Trips still to run in this car (Figma 4.9: a car with trips coming up can't
-// be deleted). Live bookings dated today or later, soonest first.
+// be deleted). Live bookings dated today or later — or with no date yet, which
+// are still live — soonest first (undated last).
 export async function upcomingTrips(carId: string): Promise<Booking[]> {
   const today = istDate();
   return (await listBookings())
-    .filter((b) => b.carId === carId && b.date >= today && (b.status === "new" || b.status === "contacted" || b.status === "confirmed"))
+    .filter((b) => b.carId === carId && (!b.date || b.date >= today) && (b.status === "new" || b.status === "contacted" || b.status === "confirmed"))
     .sort((a, b) => tripKey(a).localeCompare(tripKey(b)));
 }
 

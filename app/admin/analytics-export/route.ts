@@ -1,24 +1,21 @@
 import { isAuthed } from "@/lib/adminAuth";
 import { loadRangeRows, resolveRange } from "@/lib/analytics";
 import { SOURCE_LABELS, STATUS_LABELS } from "@/lib/bookingTypes";
+import { csvCell as cell } from "@/lib/csv";
 
 // Analytics → Export → Download CSV (Figma 7.3): every booking and trip-log
 // entry in the range, one sheet, with a Type column.
 
-// Excel/Sheets would run a cell starting with = + - @ as a formula — neutralise it.
-function cell(value: string | number | undefined): string {
-  const v = value == null ? "" : String(value);
-  const safe = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
 
 export async function GET(req: Request) {
   if (!(await isAuthed())) return new Response("Unauthorized.", { status: 401 });
 
   const p = new URL(req.url).searchParams;
   const range = resolveRange({ range: p.get("range") ?? (p.get("from") ? "custom" : undefined), from: p.get("from") ?? undefined, to: p.get("to") ?? undefined });
-  const { bookings, entries, cars } = await loadRangeRows(range);
-  const carName = (id?: string) => (id ? (cars.find((c) => c.id === id)?.name ?? "Removed car") : "");
+  const { bookings, entries, cars, vendors } = await loadRangeRows(range);
+  // Fleet cars, plus vendors' own cars (driver-app entries and vendor bookings).
+  const names = new Map<string, string>([...vendors.flatMap((v) => v.cars.map((c) => [c.id, c.model] as const)), ...cars.map((c) => [c.id, c.name] as const)]);
+  const carName = (id?: string) => (id ? (names.get(id) ?? "Removed car") : "");
 
   const header = ["Type", "Date", "Time", "Customer", "Phone", "From", "To", "Service", "Car", "Status", "Came from", "Km", "Fare (INR)", "Fuel (INR)", "Driver cut (INR)", "Net (INR)", "Note"];
   const rows: (string | number | undefined)[][] = [
@@ -31,7 +28,7 @@ export async function GET(req: Request) {
       b.from,
       b.to,
       b.service,
-      carName(b.carId) || b.car,
+      carName(b.carId ?? b.vendorCarId) || b.car,
       STATUS_LABELS[b.status],
       SOURCE_LABELS[b.source],
       b.trip?.startKm != null && b.trip?.endKm != null ? b.trip.endKm - b.trip.startKm : "",
@@ -44,12 +41,12 @@ export async function GET(req: Request) {
     ...entries.map((e) => [
       "Daily Diary",
       e.date,
-      "",
+      e.time ?? "",
       e.customer,
       e.phone ?? "",
       e.from,
       e.to,
-      e.roundTrip ? "Round trip" : "",
+      "",
       carName(e.carId),
       "",
       "",
@@ -58,7 +55,7 @@ export async function GET(req: Request) {
       e.fuel,
       e.driverCut,
       e.net,
-      e.note,
+      [e.roundTrip ? "Round trip." : "", e.note].filter(Boolean).join(" "),
     ]),
   ].sort((a, b) => String(a[1]).localeCompare(String(b[1])));
 

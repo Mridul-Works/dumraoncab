@@ -21,7 +21,7 @@ import { clockOf, dayChip, fmtDay, fmtTime, inr, num, respectful } from "@/compo
 import { lastOdometer } from "@/components/driver/rules";
 import { Art, Banner, Body, btnClass, CheckLine, Divider, Facts, LinkBtn, Notice, Route, Screen, Spacer, SummaryRow, Tag, TopBar } from "@/components/driver/ui";
 import { arrived, onBoard } from "@/app/driver/actions";
-import { FREE_WAIT_MINUTES, getMyBooking, listMyBookings, officeContact, requireApproved, routeDistance } from "@/lib/driverTrips";
+import { FREE_WAIT_MINUTES, getMyBooking, listMovedAway, listMyBookings, officeContact, requireApproved, routeDistance } from "@/lib/driverTrips";
 import { getEntry } from "@/lib/journal";
 import { phoneDigits, type Booking } from "@/lib/bookingTypes";
 import { driverChecklist, site } from "@/lib/site";
@@ -43,7 +43,11 @@ export default async function TripPage({ params, searchParams }: { params: Promi
   const [{ id }, { step }] = await Promise.all([params, searchParams]);
   const { vendor } = await requireApproved();
   const b = await getMyBooking(id, vendor.id);
-  if (!b) notFound();
+  // Moved to another driver mid-trip: the Dashboard explains (Trip moved).
+  if (!b) {
+    if ((await listMovedAway(vendor.id)).some((m) => m.id === id)) redirect("/driver/dashboard");
+    notFound();
+  }
   const t = b.trip;
   if (b.status === "cancelled" || !t || t.stage === "offered" || t.stage === "declined") redirect("/driver/dashboard");
 
@@ -57,7 +61,7 @@ export default async function TripPage({ params, searchParams }: { params: Promi
   /* ---- after Send to office ---- */
   if (t.sentAt) {
     const entry = t.entryId ? await getEntry(t.entryId) : undefined;
-    if (entry?.status === "fix") return <Fix b={b} reason={entry.fixReason} note={entry.fixNote} at={entry.reviewedAt} />;
+    if (entry?.status === "fix") return <Fix b={b} reason={entry.fixReason} item={entry.fixItem} note={entry.fixNote} at={entry.reviewedAt} />;
     return <Done b={b} />;
   }
 
@@ -288,9 +292,9 @@ export default async function TripPage({ params, searchParams }: { params: Promi
             <span className="type-h4">{t.share != null ? inr(t.share) : "Set by the office"}</span>
           </div>
         </div>
-        <SendForm id={id} offlineDone={<Done b={b} offline overlay />} />
+        <SendForm id={id} owner={vendor.id} offlineDone={<Done b={b} offline overlay />} />
       </Body>
-      <OutboxSync />
+      <OutboxSync owner={vendor.id} />
     </Screen>
   );
 }
@@ -336,16 +340,19 @@ function Done({ b, offline, overlay }: { b: Booking; offline?: boolean; overlay?
         <Spacer />
         <LinkBtn href="/driver/dashboard">Back to dashboard</LinkBtn>
       </Body>
-      {offline && <OutboxSync />}
+      {offline && b.vendorId && <OutboxSync owner={b.vendorId} />}
     </Screen>
   );
   return overlay ? <div className="fixed inset-0 z-30 overflow-y-auto bg-gray-50">{content}</div> : content;
 }
 
 /* ---- 10.46 Office asked to fix ---- */
-function Fix({ b, reason, note, at }: { b: Booking; reason?: string; note?: string; at?: string }) {
+function Fix({ b, reason, item, note, at }: { b: Booking; reason?: string; item?: string; note?: string; at?: string }) {
   const t = b.trip!;
-  const idx = Math.max(0, (t.expenses ?? []).findIndex((x) => x.kind.toLowerCase() === "toll"));
+  // The receipt the office flagged ("parking receipt"), else the first toll, else the first.
+  const find = (kind?: string) => (kind ? (t.expenses ?? []).findIndex((x) => x.kind.toLowerCase() === kind) : -1);
+  const flagged = (t.expenses ?? []).map((x) => x.kind.toLowerCase()).find((k) => item?.toLowerCase().includes(k));
+  const idx = [find(flagged), find("toll"), 0].find((i) => i >= 0)!;
   const exp = t.expenses?.[idx];
   const target = reason === "meter" ? "meter" : reason === "receipt" && exp ? `expense:${idx}` : "note";
   const label = target === "meter" ? "Meter photo" : exp ? `${exp.kind} receipt · ${inr(exp.amount)}` : "Note";

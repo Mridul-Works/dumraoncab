@@ -352,6 +352,16 @@ export default function CheckEntryPanel({
                 </div>
               ))}
             </div>
+            {pay?.method === "cash" && pay.amount > 0 && (
+              // Clears the driver app's "Cash with you" for this trip (10.50).
+              <label className="flex cursor-pointer items-center gap-2 pt-1 type-body-sm text-primary">
+                <input type="checkbox" name="cashIn" className="peer sr-only" />
+                <span className="grid size-[18px] shrink-0 place-items-center rounded-sm border border-gray-200 bg-layer text-on-color peer-checked:border-brand peer-checked:bg-brand peer-focus-visible:outline-2 peer-focus-visible:outline-offset-2 peer-focus-visible:outline-focus peer-checked:[&>span]:opacity-100">
+                  <Icon name="check-12" size={12} className="opacity-0" />
+                </span>
+                {`${first} has handed over the ${inr(pay.amount)} cash`}
+              </label>
+            )}
             <FormError error={approveState?.error} />
           </form>
         )}

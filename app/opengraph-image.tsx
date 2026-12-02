@@ -6,6 +6,10 @@ export const alt = "Dumraon Cab Service — cabs and car rental in Dumraon, Buxa
 export const size = { width: 1200, height: 630 };
 export const contentType = "image/png";
 
+// "Anywhere in Bihar. Any hour." → plain first sentence, brand-coloured rest.
+const [tagHead, ...tagRest] = site.tagline.split(/(?<=\.)\s+/);
+const tagTail = tagRest.join(" ");
+
 export default function OpengraphImage() {
   return new ImageResponse(
     (
@@ -43,11 +47,11 @@ export default function OpengraphImage() {
           </div>
         </div>
         <div style={{ display: "flex", fontSize: 82, fontWeight: 800, marginTop: 44, lineHeight: 1.05 }}>
-          Dumraon Cab Service
+          {site.name}
         </div>
         <div style={{ display: "flex", fontSize: 38, marginTop: 16, color: colors["text-secondary"] }}>
-          Anywhere in Bihar.
-          <span style={{ color: colors["text-brand"], marginLeft: 14, fontWeight: 700 }}>Any hour.</span>
+          {tagHead}
+          <span style={{ color: colors["text-brand"], marginLeft: 14, fontWeight: 700 }}>{tagTail}</span>
         </div>
         <div style={{ display: "flex", alignItems: "center", gap: 18, marginTop: 48 }}>
           <div

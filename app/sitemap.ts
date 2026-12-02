@@ -1,7 +1,9 @@
 import type { MetadataRoute } from "next";
-import { routes, services, site } from "@/lib/site";
+import { services, site } from "@/lib/site";
+import { getCatalog } from "@/lib/catalog";
 
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
+  const { routes } = await getCatalog();
   const lastModified = new Date();
 
   const staticPages: MetadataRoute.Sitemap = [

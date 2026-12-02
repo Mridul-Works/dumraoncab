@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { site } from "@/lib/site";
+import { privacy, site } from "@/lib/site";
 
 export const metadata: Metadata = {
   title: "Privacy Policy",
@@ -16,21 +16,12 @@ export default function PrivacyPage() {
       </h1>
       <div className="mt-6 space-y-5 leading-relaxed text-secondary">
         <p>
-          {site.name} keeps things simple: we collect only what we need to run your trip, and we
-          never sell your information.
+          {site.name} {privacy.intro}
         </p>
         <h2 className="pt-2 font-display text-lg font-semibold text-primary">What we collect</h2>
-        <p>
-          When you book — by phone, WhatsApp or the forms on this site — we receive the details you
-          send: your name, phone number, pickup and drop locations, travel date and any notes. The
-          website itself sets no advertising or tracking cookies.
-        </p>
+        <p>{privacy.collect}</p>
         <h2 className="pt-2 font-display text-lg font-semibold text-primary">How we use it</h2>
-        <p>
-          Your details are used to confirm the booking, position the car, and contact you about your
-          trip. Trip records are kept for billing and to serve you faster on repeat bookings. They
-          are shared only with the driver assigned to your trip.
-        </p>
+        <p>{privacy.use}</p>
         <h2 className="pt-2 font-display text-lg font-semibold text-primary">Your choices</h2>
         <p>
           To review or delete the information we hold about you, call {site.phoneDisplay} or email{" "}

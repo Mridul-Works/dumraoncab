@@ -15,8 +15,8 @@ const nav = [
 
 function CarMark() {
   return (
-    <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-brand">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <span className="grid size-9 shrink-0 place-items-center rounded-[10px] bg-brand text-white">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
         <path d="M5 16 L5 12 Q5 10 7 10 L17 10 Q19 10 19 12 L19 16" />
         <path d="M7 10 L8.5 6.5 Q9 5.5 10 5.5 L14 5.5 Q15 5.5 15.5 6.5 L17 10" />
         <circle cx="8" cy="16.5" r="1.6" />
@@ -27,8 +27,11 @@ function CarMark() {
 }
 
 export default function Header() {
-  const [open, setOpen] = useState(false);
   const pathname = usePathname();
+  // Remember which page the menu was opened on, so any navigation closes it.
+  const [openOn, setOpenOn] = useState<string | null>(null);
+  const open = openOn === pathname;
+  const setOpen = (next: boolean) => setOpenOn(next ? pathname : null);
 
   return (
     <header className="sticky top-0 z-50 border-b border-black/5 bg-canvas/85 backdrop-blur-md">
@@ -40,7 +43,7 @@ export default function Header() {
               Dumraon Cab
             </span>
             <span className="hidden font-mono text-[9px] uppercase tracking-[0.18em] text-secondary sm:block">
-              Buxar · Bihar · Since 2014
+              Buxar · Bihar · Since {site.foundedYear}
             </span>
           </span>
         </Link>

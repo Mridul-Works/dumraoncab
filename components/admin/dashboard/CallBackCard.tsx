@@ -123,7 +123,8 @@ export default function CallBackCard({
       key: noteKey(b.id),
       label: `${name} marked Not reachable`,
       url: `/api/bookings/${b.id}`,
-      body: { adminNote: b.adminNote ? `${b.adminNote}\n${line}` : line },
+      // Appended server-side to the note as it is now, not to this page's copy.
+      body: { appendNote: line },
     }).catch(() => {});
     say(`${name} moved to Bookings as Not reachable`, {
       action: {
@@ -131,7 +132,7 @@ export default function CallBackCard({
         run: () => {
           setCallMark(b.id, { tries: tries - 1, lastTry: at }, ids);
           // Same key: replaces the note change if it is still waiting to send.
-          sendChange({ key: noteKey(b.id), label: `${name} note restored`, url: `/api/bookings/${b.id}`, body: { adminNote: b.adminNote ?? "" } }).catch(() => {});
+          sendChange({ key: noteKey(b.id), label: `${name} note restored`, url: `/api/bookings/${b.id}`, body: { removeNoteLine: line } }).catch(() => {});
         },
       },
     });

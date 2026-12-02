@@ -5,7 +5,7 @@ import { site, waLink, defaultWaText } from "@/lib/site";
 export const metadata: Metadata = {
   title: "Contact — Phones, WhatsApp & Office in Dumraon",
   description:
-    "Reach Dumraon Cab Service: call 95258 02341 (24/7), WhatsApp, email info@dumraoncab.com or visit us in Dumraon, Buxar district, Bihar 802136.",
+    `Reach ${site.name}: call ${site.phoneDisplay} (24/7), WhatsApp, email ${site.email} or visit us in ${site.address.locality}, ${site.address.district} district, ${site.address.region} ${site.address.postalCode}.`,
   alternates: { canonical: "/contact" },
 };
 

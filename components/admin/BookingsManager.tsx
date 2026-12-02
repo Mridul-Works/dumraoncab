@@ -174,7 +174,8 @@ export default function BookingsManager({
       .filter((b) => b.status !== "completed" && (!b.time || b.time >= now))
       .sort((a, b) => (a.time || "99").localeCompare(b.time || "99"))[0];
     const weekEnd = addDays(weekStart, 6);
-    const confirmedWeek = bookings.filter((b) => b.status === "confirmed" && b.date >= weekStart && b.date <= weekEnd);
+    // Same as the Dashboard: a trip run this week still counts once it's completed.
+    const confirmedWeek = bookings.filter((b) => (b.status === "confirmed" || b.status === "completed") && b.date >= weekStart && b.date <= weekEnd);
     const month = today.slice(0, 7);
     const prevMonthDate = addDays(`${month}-01`, -1);
     const prevMonth = prevMonthDate.slice(0, 7);

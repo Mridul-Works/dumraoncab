@@ -1,12 +1,8 @@
 import { isAuthed } from "@/lib/adminAuth";
 import { SOURCE_LABELS, istDate } from "@/lib/bookingTypes";
 import { listBookings } from "@/lib/store";
+import { csvCell as cell } from "@/lib/csv";
 
-// Excel/Sheets would run a cell starting with = + - @ as a formula — neutralise it.
-function cell(value: string): string {
-  const safe = /^[=+\-@\t\r]/.test(value) ? `'${value}` : value;
-  return `"${safe.replace(/"/g, '""')}"`;
-}
 
 // Admin: download every booking as CSV.
 export async function GET() {

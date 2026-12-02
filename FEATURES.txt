@@ -1,6 +1,6 @@
 =====================================================================
 DUMRAON CAB SERVICE — FEATURE INVENTORY
-Last updated: 2026-11-15
+Last updated: 2026-12-02
 ---------------------------------------------------------------------
 MAINTENANCE RULE: this file is the living list of everything the
 site does. Whenever a feature is added, changed or removed, update
@@ -42,13 +42,24 @@ Layout                Public pages live in the app/(site) route
 ---------------------------------------------------------------------
 - Hero booking widget: 6 segmented service tabs (Outstation / Hourly
   / Airport / One-Way / Wedding / Corporate), Round-Trip/One-Way
-  toggle, From/To/Date/Time/Car fields, popular-route quick chips
-  with fares, submit feedback message
+  toggle, From/To/Date/Time/Car fields and a required Mobile (every
+  saved request has a number to call back; saved as +91 xxxxx xxxxx),
+  popular-route quick chips with fares, submit feedback message
 - Full booking form on /booking (name, phone, service, car, pickup,
   drop, date, time, notes)
 - Both forms: compose a pre-filled WhatsApp message AND save the
-  request to the admin panel via POST /api/bookings (fire-and-forget)
-- Past dates blocked (min=today) on all date fields
+  request to the admin panel via POST /api/bookings; if the save
+  fails (offline, server error) a note asks the customer to press
+  send in WhatsApp or call. A second tap within 5 s is ignored (no
+  duplicate requests). Hourly requests send the package in notes
+  with no drop, so the admin shows "Dumraon (local) · 8 hr / 80 km".
+- Past dates blocked on all date fields: min = today in India time,
+  set in the browser (the pages are static, so a build-time date
+  would go stale). The API also refuses past dates and bad times.
+- POST /api/bookings: object body only, at most 8 requests per
+  client per 10 minutes (429 after that)
+- Popular-route chips hide on the Airport tab (it's pre-filled)
+- Phone field accepts spaces, hyphens and +91
 - Per-car "Book" links in the fleet browser (WhatsApp, car name
   pre-filled); per-service and per-route WhatsApp quote buttons
 - Direct: 3 tel: numbers, WhatsApp deep links, mailto
@@ -112,12 +123,16 @@ Cancelled red).
   out after 12 hours. After you sign in, you go back to <page> [with
   your draft]." and sign-in returns to that admin page (admin paths only).
   Works with no env setup (built-in password stored only as a scrypt
-  hash; session key derived from the password at login, so the public
-  repo can't be used to forge a session); ADMIN_EMAIL / ADMIN_PASSWORD
-  / ADMIN_SESSION_SECRET env vars override. HMAC-signed httpOnly
-  session cookie (constant-time checks); failed attempts are slowed;
-  changing the password signs every session out. Every admin page,
-  action and API re-checks it.
+  hash; sessions signed with a random key created once in
+  data/admin-secret.json or Redis — only on Vercel demo storage is the
+  key derived from the password and carried in the cookie);
+  ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_SESSION_SECRET env vars
+  override. HMAC-signed httpOnly session cookie (constant-time
+  checks); failed attempts are slowed; 5 wrong tries pause one
+  address for 15 min, and 30 wrong tries from any addresses pause
+  sign-in for everyone (X-Forwarded-For can be faked); scrypt runs
+  async. Changing the password signs every session out. Every admin
+  page, action and API re-checks it.
 - /admin/login/forgot (Figma 1.5): no email service, so it says only
   the owner resets staff passwords (ADMIN_PASSWORD) and shows the owner
   contact from the Company profile (name, phone, hours) with Call the
@@ -325,7 +340,9 @@ Cancelled red).
   Monday payout" with Undo) or Ask to fix (receipt / meter photos /
   something else + message to the driver; entry stays on hold, listed
   as "Waiting for driver"; toast "Asked <name> to fix the toll receipt.
-  DC-… waits for a reply." with Undo).
+  DC-… waits for a reply." with Undo). Cash trips show a "<name> has
+  handed over the ₹… cash" tick; approving with it ticked sets
+  trip.cashHandedOver (clears the driver's "Cash with you").
 - One car (/admin/journal?car=…): car totals (driven incl. km not
   logged), km per day chart with odometer gaps, next service card with
   gauge, "Due at this service" checklist chips (engine oil, filters,
@@ -388,7 +405,9 @@ Cancelled red).
   (address, PIN, town, district, state, open 24 hours or opening
   hours), Tax and registration (GSTIN, PAN, show GSTIN on PDFs),
   Payments (UPI ID, bank account, UPI QR on PDFs) and PDFs and messages
-  (terms, one per line; WhatsApp sign-off). Changed fields get a green
+  (terms, one per line; WhatsApp sign-off — the last line of the
+  booking-confirmed message sent from Bookings). The public website's
+  contact details stay in lib/site.ts (project rule), not this profile. Changed fields get a green
   edge; floating unsaved bar (what changed · Discard · Save changes)
   and leave-page warning (browser reload/close) plus a "Leave without
   saving?" dialog when clicking any admin link with unsaved edits (Keep
@@ -485,7 +504,10 @@ Admin edits use Server Actions (app/admin/*actions.ts). Files:
 bookings.json, fleet.json, fares.json, journal.json, service-items.json, uploads/. All
 writes go through lib/db.ts: serialised per file and atomic (temp
 file + rename); a corrupt file raises an error instead of reading as
-empty. Fleet and fares fall back to the seeds in lib/site.ts until
+empty. Several Node processes sharing data/ (PM2 cluster, two
+containers) are safe too: each write also takes a <file>.lock file
+(broken after 30 s if its process crashed); Windows' brief
+EPERM/EBUSY while a file is swapped is retried. Fleet and fares fall back to the seeds in lib/site.ts until
 first saved.
 Storage backend is chosen by lib/db.ts. DEMO MODE: on Vercel with no
 Redis, JSON files in the server's temp folder, filled with the demo
@@ -496,7 +518,8 @@ fetch — no package) when KV_REST_API_URL + KV_REST_API_TOKEN (Vercel
 set — required on Vercel, whose filesystem is read-only; otherwise
 JSON files in data/. On Redis each store is one key (dc:json:<file>),
 uploads are dc:file:<folder>:<name> (base64), and writes take a short
-Redis lock so serverless instances don't overwrite each other.
+Redis lock (30 s expiry, released with a compare-and-delete script) so
+serverless instances don't overwrite each other.
 Uploads (car photos, logo, meter/receipt photos, vendor documents) go
 through putUpload/getUpload/removeUpload in lib/db.ts.
 Demo data: `npm run seed` (scripts/seed-demo.mjs, reads .env.local)
@@ -597,7 +620,11 @@ Line art in public/driver-art/, icons from public/admin-icons/.
   you live, UPI → Aadhaar + licence (front and back stitched into one
   photo) → cars (stepper, car details, RC/insurance/permit/PUC, 4
   car photos) → check and submit. "Progress steps" bar on each step
-  (what's next + "Step N of 3"; fields.tsx ProgressSteps). Car papers
+  (what's next + "Step N of 3"; fields.tsx ProgressSteps). Your details
+  has Sign out (wrong number / not now). Typed fields stay filled
+  when the server rejects a step (components/driver/keepForm.ts).
+  Number plates: state plates (BR 44 CD 5678, hyphens/dots fine) and
+  Bharat series (22 BH 1234 AA). Car papers
   (10.12) is grouped: car, "Papers for this car", "Photos of the car"
   and a footer naming what's missing ("No insurance yet, so this car
   stays off trips"). Draft kept in
@@ -654,18 +681,30 @@ Line art in public/driver-art/, icons from public/admin-icons/.
   Each request alerts (sound, vibrate, notification) only once per
   device, and once answered it never pops up again on that device,
   even after reopening the app or if a refresh returns stale data.
-  Only a new request (or the office re-sending it) shows again.
+  Only a new request (or the office re-sending it) shows again. The
+  10 minutes run from trip.offeredAt, set when staff assign or
+  re-send (a declined or lapsed request can be re-sent); later admin
+  edits don't restart it. An expired request never hides a newer one.
+  Sound plays on the driver's next tap if the browser blocked it.
+  The request is hidden on the phone only after the office got the
+  answer; a refused Take it (too late, trips paused) shows why.
   Pickup → drop route line joins the two dots (ui.tsx Route).
 - Trip (10.29–10.39, one page /driver/trip/[id] that follows
   booking.trip.stage): details + checklist (lib/site.ts
   driverChecklist) → start with odometer + meter photo (checks the
-  last reading: lower or 300+ km above needs a second look) → going
+  last reading: lower or 300+ km above needs a second look — "I
+  checked, the meter really shows this" lets it through and flags the
+  Daily Diary entry for the office) → going
   to pickup (route sketch, Open in Maps, location sent to the office
   about once a minute; "Location is off" banner) → at pickup (free
   waiting timer, one-tap WhatsApp "your cab is here" from the
   driver's phone, customer not coming → tells the office) → on the
   way (Maps, add toll/parking/fuel with receipt photo) → end trip
   (meter + photo, expenses listed). Help sheet: call office / 112.
+  Each step is accepted only from the stage before it and never after
+  Send to office (a stale form can't roll a trip back). Trip updates
+  are written inside the store lock and dropped if the office moved
+  the booking; they don't change booking.updatedAt.
 - Payment (10.40–10.42): one total (quote + expenses); UPI QR made
   on the phone from the company UPI ID (lib/company.ts; QR encoder in
   components/driver/qr.ts), "not paid after 5 min" hint, driver
@@ -674,14 +713,23 @@ Line art in public/driver-art/, icons from public/admin-icons/.
 - Check and send (10.43–10.46): summary with edit rows → Send to
   office creates a Daily Diary entry (addDriverEntry, "From driver
   app"); trip done screen (Back to dashboard); offline: saved on the
-  phone and sent automatically when back online; office "ask to fix"
-  opens Fix and send again (resubmitDriverEntry).
+  phone and sent automatically when back online (from Dashboard,
+  Today or the trip, per driver on a shared phone); office "ask to
+  fix" opens Fix and send again (resubmitDriverEntry) for the receipt
+  the office named.
 - Cancelled (10.47): full screen with a sound when the office
   cancels an accepted trip (on Dashboard or Today); Back to dashboard.
+- Trip moved: when the office gives a trip the driver already took
+  (accepted or running) to another vendor or one of our cars, that
+  driver gets the same kind of full screen with a sound ("Don't go to
+  the pickup"; Back to dashboard / Call the office) instead of the
+  trip vanishing. lib/store.ts sets booking.movedFrom on any such
+  reassignment; an old link to the trip opens the Dashboard.
 - Earnings (10.48–10.50, Earnings tab): this week's approved share,
   trips with "Being checked" until approved, next Monday payout; first
   week empty state; cash to hand over (amber card on top, cash trips
-  until staff set trip.cashHandedOver) or "₹0 · all handed over";
+  until staff tick "has handed over the cash" when approving the
+  trip) or "₹0 · all handed over";
   Last payout = share of the latest earlier week with approved trips,
   on the Monday after it (derived, not a recorded payment).
 - Profile (10.51–10.53, Profile tab; was "Account", route stays
@@ -693,11 +741,17 @@ Line art in public/driver-art/, icons from public/admin-icons/.
   the same number plate (Daily Diary one-car view), papers, handover
   photos, call the office.
 - One phone at a time (10.55): each sign-in claims the number for that
-  phone (cookie dc_driver_phone, data/driver-phones.json); the older
+  phone (a phone id signed into the session itself — deleting the
+  dc_driver_phone cookie doesn't get round it — and
+  data/driver-phones.json); the older
   phone's session stops working and opens /driver/signed-out ("Signed
   in on another phone", number filled in, sign in again with a new
   code). Off for the demo driver, on per-instance demo storage, and
-  with DRIVER_ONE_PHONE=off; sessions from before this stay valid.
+  with DRIVER_ONE_PHONE=off; sessions from before this stay valid
+  until they expire.
+- Forms keep what was typed (and photos taken) when the server
+  rejects them: start/end trip, add expense, payment, fix and send
+  again, join steps, sign in (components/driver/keepForm.ts).
 - Update the app (10.54): /driver/update, "Update now" reloads the
   newest version. Nothing links to it yet (no app version check).
 =====================================================================

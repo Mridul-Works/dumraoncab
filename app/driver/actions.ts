@@ -32,6 +32,7 @@ import {
   updateDraft,
   type PhotoSide,
 } from "@/lib/driverTrips";
+import { updateBooking } from "@/lib/store";
 import { addVendor, findVendorByMobile, updateVendor } from "@/lib/vendors";
 import { CAR_DOCS, DOC_LABELS, PERSON_DOCS, type VendorCar, type VendorDoc } from "@/lib/vendorTypes";
 import { saveVendorDoc } from "@/lib/vendorDocs";
@@ -39,6 +40,7 @@ import { addDriverEntry, getEntry, resubmitDriverEntry, type DriverEntryInput } 
 import { getCompany } from "@/lib/company";
 import { istDate, phoneDigits, type Booking } from "@/lib/bookingTypes";
 import { declineReasons, EXPENSE_KINDS, lastOdometer, meterProblem } from "@/components/driver/rules";
+import { expiredDoc } from "@/components/driver/format";
 
 // Server Actions for the driver app (/driver, Figma Flow 10). Every action
 // re-checks the signed driver session and only touches the driver's own data.
@@ -47,6 +49,7 @@ export type ActionState = { error?: string; ok?: boolean; triesLeft?: number; de
 
 const PENDING = "dc_driver_m"; // mobile waiting for its code
 const DEV_CODE = "dc_driver_dev"; // development only: code shown on 10.3
+const BLOCKED = "dc_driver_blocked"; // the last send was refused (10.5 Too many codes asked)
 
 const str = (fd: FormData, key: string, max = 200) => {
   const v = fd.get(key);
@@ -69,6 +72,8 @@ function touched() {
 /* --------------------------------- sign in --------------------------------- */
 
 const shortCookie = { httpOnly: true, sameSite: "lax" as const, secure: process.env.NODE_ENV === "production", path: "/driver", maxAge: 15 * 60 };
+// These cookies live on /driver, so deleting them must name that path too.
+const dropShort = (jar: Awaited<ReturnType<typeof cookies>>, name: string) => jar.delete({ name, path: "/driver" });
 
 export async function requestCode(_prev: ActionState, fd: FormData): Promise<ActionState> {
   // Demo shortcut (lib/driverAuth.ts): 111 → straight in as the demo driver.
@@ -86,12 +91,15 @@ export async function requestCode(_prev: ActionState, fd: FormData): Promise<Act
   // 10.5: too many codes for this number — the code screen says how long to wait.
   if (!res.ok && "blockedMin" in res && res.blockedMin) {
     jar.set(PENDING, mobile, shortCookie);
+    jar.set(BLOCKED, "1", shortCookie);
+    dropShort(jar, DEV_CODE); // no new code was sent; don't show an old one
     redirect("/driver/code");
   }
   if (!res.ok) return { error: res.error };
   jar.set(PENDING, mobile, shortCookie);
+  dropShort(jar, BLOCKED);
   if (res.devCode) jar.set(DEV_CODE, res.devCode, shortCookie);
-  else jar.delete(DEV_CODE);
+  else dropShort(jar, DEV_CODE);
   redirect("/driver/code");
 }
 
@@ -114,14 +122,17 @@ export async function confirmCode(_prev: ActionState, fd: FormData): Promise<Act
   if (!mobile) redirect("/driver/sign-in");
   const res = await verifyCode(mobile, str(fd, "code", 6));
   if (!res.ok) return { error: res.error, triesLeft: res.triesLeft };
-  jar.delete(PENDING);
-  jar.delete(DEV_CODE);
+  dropShort(jar, PENDING);
+  dropShort(jar, DEV_CODE);
+  dropShort(jar, BLOCKED);
   await startDriverSession(mobile);
   redirect("/driver");
 }
 
 export async function signOut() {
   await endDriverSession();
+  const jar = await cookies();
+  for (const name of [PENDING, DEV_CODE, BLOCKED]) dropShort(jar, name);
   redirect("/driver/welcome");
 }
 
@@ -221,13 +232,15 @@ export async function saveCar(_prev: ActionState, fd: FormData): Promise<ActionS
   const mobile = await requireNewDriver();
   const id = str(fd, "id", 60);
   const model = str(fd, "model", 60);
-  const number = str(fd, "number", 20).toUpperCase().replace(/\s+/g, " ");
+  // "BR-44-CD-5678" and "br.44.cd.5678" mean the same plate.
+  const number = str(fd, "number", 20).toUpperCase().replace(/[-.]/g, " ").replace(/\s+/g, " ").trim();
   const type = CAR_TYPES.includes(str(fd, "type")) ? str(fd, "type") : "SUV";
   const fuel = FUELS.includes(str(fd, "fuel")) ? str(fd, "fuel") : "Diesel";
   const seats = int(fd, "seats");
   const year = int(fd, "year");
   if (!model) return { error: "Write the car model, like Maruti Ertiga." };
-  if (!/^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{0,3}\s?\d{3,4}$/.test(number)) return { error: "Write the number plate, like BR 44 CD 5678." };
+  // State plates (BR 44 CD 5678) and Bharat-series plates (22 BH 1234 AA).
+  if (!/^[A-Z]{2}\s?\d{1,2}\s?[A-Z]{0,3}\s?\d{3,4}$/.test(number) && !/^\d{2}\s?BH\s?\d{4}\s?[A-Z]{1,2}$/.test(number)) return { error: "Write the number plate, like BR 44 CD 5678." };
   if (!(seats >= 2 && seats <= 30)) return { error: "Write the number of seats." };
   if (!(year >= 1995 && year <= new Date().getFullYear() + 1)) return { error: "Write the year the car was made." };
   const done = await updateDraft(mobile, (d) => {
@@ -320,11 +333,14 @@ export async function setAvailable(on: boolean) {
   refresh();
 }
 
-export async function acceptTrip(id: string) {
+export async function acceptTrip(id: string): Promise<{ error?: string }> {
   const { vendor } = await requireApproved();
+  // Paused drivers (suspended, or a document ran out) take no new trips — a stale
+  // screen that still shows the request must not get round that.
+  if (vendor.status !== "approved" || expiredDoc(vendor)) return { error: "Your trips are paused. Call the office." };
   const b = await getMyBooking(id, vendor.id);
-  // Too late (10.27): the request sheet shows that it timed out.
-  if (!b || !isOffer(b) || isOfferExpired(b)) redirect("/driver/dashboard");
+  // Too late (10.27), or the office moved it.
+  if (!b || !isOffer(b) || isOfferExpired(b)) return { error: "This trip is no longer waiting for you." };
   await patchTrip(id, vendor.id, (t) => Object.assign(t, { stage: "accepted", answeredAt: new Date().toISOString() }));
   touched();
   redirect(`/driver/trip/${id}`);
@@ -341,7 +357,21 @@ export async function declineTrip(_prev: ActionState, fd: FormData): Promise<Act
   touched();
   // Stay on the Dashboard or Today, wherever the request was answered.
   refresh();
-  return undefined;
+  return { ok: true };
+}
+
+// "Trip moved" notice closed: don't show it again.
+export async function closeMoved(id: string) {
+  const { vendor } = await requireApproved();
+  await updateBooking(id, {}, {
+    touch: false,
+    edit: (b) => {
+      if (b.movedFrom?.vendorId !== vendor.id) return false;
+      b.movedFrom.seen = true;
+    },
+  });
+  touched();
+  redirect("/driver/dashboard");
 }
 
 export async function closeCancelled(id: string) {
@@ -360,17 +390,34 @@ async function myTrip(id: string) {
   return { vendor, b };
 }
 
+// Each step only from the stage before it, and nothing once sent to the office.
+// A stale or back-button form (e.g. "Start trip" resubmitted mid-trip) would
+// otherwise roll the trip back and overwrite its readings.
+const atStage = (b: Booking, ...stages: string[]) => !!b.trip && !b.trip.sentAt && stages.includes(b.trip.stage);
+
+// UPI and "paid at office" amounts follow the bill; cash is what the driver typed.
+const syncCollected = (t: NonNullable<Booking["trip"]>, b: Booking) => {
+  if (t.paidAt && t.payment === "upi") t.collected = amountDue({ ...b, trip: t });
+};
+
 export async function startTrip(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const id = str(fd, "id", 60);
   const { vendor, b } = await myTrip(id);
+  if (!atStage(b, "accepted")) redirect(`/driver/trip/${id}`);
   const km = int(fd, "km");
   if (!Number.isFinite(km) || km <= 0) return { error: "Type the km shown on the meter." };
   const last = lastOdometer(await listMyBookings(vendor.id), b.vendorCarId, id);
   const problem = meterProblem(km, last);
-  if (problem) return { error: problem };
+  // A reading that doesn't fit the last trip needs the driver's say-so (the last
+  // one may have been mistyped — refusing outright would lock the car out). It's
+  // flagged in the diary for the office to check against the meter photo.
+  const confirmed = fd.get("meterConfirmed") === "on";
+  if (problem && !confirmed) return { error: problem };
   const photo = await saveTripPhoto(fd.get("photo"));
   if ("error" in photo) return { error: `Photo of the meter: ${photo.error}` };
-  await patchTrip(id, vendor.id, (t) => Object.assign(t, { stage: "to-pickup", startKm: km, startPhoto: photo.file, startedAt: new Date().toISOString() }));
+  await patchTrip(id, vendor.id, (t) =>
+    Object.assign(t, { stage: "to-pickup", startKm: km, startPhoto: photo.file, startedAt: new Date().toISOString(), meterConfirmed: problem ? true : undefined }),
+  );
   touched();
   redirect(`/driver/trip/${id}`);
 }
@@ -419,7 +466,8 @@ export async function reportLocation(id: string, pos: { lat: number; lng: number
 
 export async function addExpense(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const id = str(fd, "id", 60);
-  const { vendor } = await myTrip(id);
+  const { vendor, b } = await myTrip(id);
+  if (!atStage(b, "to-pickup", "waiting", "on-trip", "ended", "paid")) return { error: "This trip was already sent to the office." };
   const kind = str(fd, "kind");
   const amount = int(fd, "amount");
   if (!EXPENSE_KINDS.includes(kind)) return { error: "Pick toll, parking or fuel." };
@@ -428,6 +476,7 @@ export async function addExpense(_prev: ActionState, fd: FormData): Promise<Acti
   if ("error" in photo) return { error: `Receipt photo: ${photo.error}` };
   await patchTrip(id, vendor.id, (t) => {
     t.expenses = [...(t.expenses ?? []), { kind, amount, note: str(fd, "place", 60) || undefined, receipt: photo.file, at: new Date().toISOString() }];
+    syncCollected(t, b);
   });
   touched();
   refresh();
@@ -435,9 +484,11 @@ export async function addExpense(_prev: ActionState, fd: FormData): Promise<Acti
 }
 
 export async function removeExpense(id: string, index: number) {
-  const { vendor } = await myTrip(id);
+  const { vendor, b } = await myTrip(id);
   await patchTrip(id, vendor.id, (t) => {
-    if (!t.sentAt) t.expenses = (t.expenses ?? []).filter((_, i) => i !== index);
+    if (t.sentAt) return;
+    t.expenses = (t.expenses ?? []).filter((_, i) => i !== index);
+    syncCollected(t, b);
   });
   refresh();
 }
@@ -445,6 +496,8 @@ export async function removeExpense(id: string, index: number) {
 export async function endTrip(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const id = str(fd, "id", 60);
   const { vendor, b } = await myTrip(id);
+  // From "On trip", or a correction after ending (before it goes to the office).
+  if (!atStage(b, "on-trip", "ended", "paid")) redirect(`/driver/trip/${id}`);
   const km = int(fd, "km");
   const start = b.trip!.startKm ?? 0;
   if (!Number.isFinite(km) || km <= 0) return { error: "Type the km shown on the meter." };
@@ -470,6 +523,7 @@ export async function endTrip(_prev: ActionState, fd: FormData): Promise<ActionS
 export async function collectPayment(_prev: ActionState, fd: FormData): Promise<ActionState> {
   const id = str(fd, "id", 60);
   const { vendor, b } = await myTrip(id);
+  if (!atStage(b, "ended", "paid")) redirect(`/driver/trip/${id}`);
   const method = str(fd, "method");
   if (!["upi", "cash", "office"].includes(method)) return { error: "Pick how the customer paid." };
   const due = amountDue(b);
@@ -515,7 +569,7 @@ async function entryInput(b: Booking, vendorId: string, note: string): Promise<D
       t.payment === "upi" || t.payment === "cash"
         ? { method: t.payment, amount: t.collected ?? 0, to: t.payment === "upi" ? company.upi : undefined, at: t.paidAt, received: true }
         : undefined,
-    note: [t.payment === "office" ? "Customer pays the office later." : "", t.noShowAt ? "Driver reported the customer late at pickup." : "", note].filter(Boolean).join(" "),
+    note: [t.payment === "office" ? "Customer pays the office later." : "", t.noShowAt ? "Driver reported the customer late at pickup." : "", t.meterConfirmed ? "Start reading didn't match the last trip; driver confirmed it — check the meter photo." : "", note].filter(Boolean).join(" "),
   };
 }
 
@@ -541,8 +595,10 @@ export async function resendFixed(_prev: ActionState, fd: FormData): Promise<Act
   const entry = entryId ? await getEntry(entryId) : undefined;
   if (!b?.trip || !entry || entry.vendorId !== vendor.id || entry.status !== "fix") return { error: "Nothing to fix on this trip." };
   const file = fd.get("photo");
-  const target = str(fd, "target"); // "meter" or "expense:<index>"
-  if (entry.fixReason !== "other") {
+  const target = str(fd, "target"); // "meter", "expense:<index>" or "note"
+  // A photo only when the screen asked for one: a receipt fix on a trip with
+  // no expenses falls back to a note, and must not demand a photo.
+  if (target === "meter" || target.startsWith("expense:")) {
     const photo = await saveTripPhoto(file);
     if ("error" in photo) return { error: photo.error };
     await patchTrip(id, vendor.id, (t) => {

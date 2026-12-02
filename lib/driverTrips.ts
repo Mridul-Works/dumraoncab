@@ -154,15 +154,22 @@ export const isRunning = (b: Booking) => isActive(b) && b.trip!.stage !== "accep
 export const isUnseenCancel = (b: Booking) =>
   b.status === "cancelled" && !!b.trip && b.trip.stage !== "declined" && b.trip.stage !== "offered" && !b.trip.sentAt && !b.trip.cancelSeen;
 
-export const offeredAt = (b: Booking) => b.trip?.offeredAt ?? b.updatedAt ?? b.createdAt;
+// Older records have no offeredAt; never fall back to updatedAt, which every admin
+// edit bumps (that restarted the 10-minute clock and re-rang the alert).
+export const offeredAt = (b: Booking) => b.trip?.offeredAt ?? b.createdAt;
 
 // When the driver has to answer a trip request by (ms), and whether the time
 // ran out (10.27: the office gives it to another driver).
 export const offerDeadline = (b: Booking) => Date.parse(offeredAt(b)) + OFFER_MINUTES * 60000;
 export const isOfferExpired = (b: Booking, now = Date.now()) => isOffer(b) && now >= offerDeadline(b);
 
-// Trips done today (10.24 "Earlier today"): sent to the office, run today.
-export const isDoneToday = (b: Booking) => b.status !== "cancelled" && !!b.trip?.sentAt && b.date === istDate();
+// Trips done today (10.24 "Earlier today"): sent to the office today (IST).
+export const isDoneToday = (b: Booking) => b.status !== "cancelled" && !!b.trip?.sentAt && istDate(b.trip.sentAt) === istDate();
+
+// Trips the office moved away from this driver that they haven't seen yet.
+export async function listMovedAway(vendorId: string): Promise<Booking[]> {
+  return (await listBookings()).filter((b) => b.movedFrom?.vendorId === vendorId && !b.movedFrom.seen && !isMine(b, vendorId));
+}
 
 export async function listMyBookings(vendorId: string): Promise<Booking[]> {
   return (await listBookings()).filter((b) => isMine(b, vendorId));
@@ -174,13 +181,24 @@ export async function getMyBooking(id: string, vendorId: string): Promise<Bookin
   return b && isMine(b, vendorId) ? b : null;
 }
 
-// Merge a change into the trip of one of this driver's bookings.
+// Merge a change into the trip of one of this driver's bookings. The read and
+// write happen together inside the store lock, and nothing is written if the
+// office moved the booking to another driver in the meantime. updatedAt is left
+// alone so a location ping doesn't trip the admin drawer's "changed" check.
 export async function patchTrip(id: string, vendorId: string, fn: (t: DriverTrip, b: Booking) => void): Promise<Booking | null> {
-  const b = await getMyBooking(id, vendorId);
-  if (!b) return null;
-  const trip: DriverTrip = { stage: "offered", offeredAt: offeredAt(b), ...b.trip };
-  fn(trip, b);
-  return updateBooking(id, { trip });
+  return updateBooking(
+    id,
+    {},
+    {
+      touch: false,
+      edit: (b) => {
+        if (!isMine(b, vendorId)) return false;
+        const trip: DriverTrip = { stage: "offered", offeredAt: offeredAt(b), ...b.trip };
+        fn(trip, b);
+        b.trip = trip;
+      },
+    },
+  );
 }
 
 /* ---------------------------------- weeks ---------------------------------- */
