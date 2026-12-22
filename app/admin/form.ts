@@ -16,7 +16,18 @@ export const money = (fd: FormData, key: string, max = 10_000_000) => {
   return Number.isFinite(n) ? Math.min(Math.max(Math.round(n), 0), max) : 0;
 };
 
-export const isDate = (s: string) => /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+// A real calendar day in "YYYY-MM-DD" from 1900 to 2100. V8's Date.parse rolls 2026-02-31 over to March, so compare the round trip.
+// The year range keeps Postgres from rejecting year 0000 and similar.
+export const isDate = (s: string) => {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(s)) return false;
+  const year = Number(s.slice(0, 4));
+  if (year < 1900 || year > 2100) return false;
+  const d = new Date(`${s}T00:00:00Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+};
+
+// "HH:MM" on a 24-hour clock (00:00 to 23:59).
+export const isTime = (s: string) => /^([01]\d|2[0-3]):[0-5]\d$/.test(s);
 
 // Admin pages only (bookings, journal).
 export const refreshAdmin = () => revalidatePath("/admin", "layout");

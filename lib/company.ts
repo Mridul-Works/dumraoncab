@@ -1,5 +1,6 @@
-import { jsonFile } from "./db";
+import { jsonFile, usingPostgres } from "./db";
 import { site } from "./site";
+import { companyRow, saveCompanyRow } from "./pg/settings";
 
 // Company profile (data/company.json — Figma Flow 8). Business details used on
 // booking PDFs, WhatsApp messages and the website. Falls back to the seed
@@ -68,9 +69,12 @@ export function seedCompany(): Company {
 const db = jsonFile<Company>("company.json", seedCompany);
 
 export async function getCompany(): Promise<Company> {
-  return { ...seedCompany(), ...(await db.read()) };
+  const saved = usingPostgres ? await companyRow<Company>() : await db.read();
+  return { ...seedCompany(), ...saved };
 }
 
 export async function saveCompany(next: Company): Promise<void> {
-  await db.replace({ ...next, updatedAt: new Date().toISOString() });
+  const stored = { ...next, updatedAt: new Date().toISOString() };
+  if (usingPostgres) await saveCompanyRow(stored);
+  else await db.replace(stored);
 }

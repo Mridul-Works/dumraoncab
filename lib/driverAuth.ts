@@ -1,8 +1,11 @@
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "crypto";
-import { demoStorage, jsonFile } from "./db";
+import { demoStorage, jsonFile, usingPostgres } from "./db";
 import { DEMO_DRIVER_MOBILE } from "./demoData.mjs";
+import { claimPhoneRow, lockOtp, readOtp, readPhone, type OtpRow } from "./pg/driver";
+import { storedSecret } from "./pg/settings";
+import { bump, clientIp } from "./rateLimit";
 
 // Driver app sign-in (Figma 10.2–10.5): mobile number + 6-digit one-time code.
 //
@@ -25,6 +28,11 @@ const CODE_MINUTES = 10;
 const RESEND_SECONDS = 30;
 export const MAX_TRIES = 3; // Figma 10.4: after 3 wrong tries a new code is needed
 const MAX_SENDS_PER_HOUR = 5;
+// Caps across numbers, so a script can't spread codes over many mobiles and run
+// up SMS costs. Counted per send attempt that passes the per-number checks.
+const SEND_WINDOW_MS = 60 * 60 * 1000;
+const MAX_SENDS_PER_IP_PER_HOUR = 10;
+const MAX_SENDS_ALL_PER_HOUR = Number(process.env.DRIVER_OTP_HOURLY_CAP) || 100;
 
 const isDev = process.env.NODE_ENV !== "production";
 const WEBHOOK = process.env.DRIVER_OTP_WEBHOOK || "";
@@ -74,9 +82,12 @@ async function sessionKey(): Promise<Buffer> {
       .digest();
     return cachedKey;
   }
-  // Created once and kept in the store (data/driver-secret.json or Redis);
-  // mutate() is serialised, so two first requests can't make two keys.
-  const hex = await secretDb.mutate((s) => (s.key ||= randomBytes(32).toString("hex")));
+  // Created once and kept in the store (data/driver-secret.json, Redis or
+  // app_secrets); the store keeps the first key, so two first requests can't
+  // make two keys.
+  const hex = usingPostgres
+    ? await storedSecret("driver-secret", randomBytes(32).toString("hex"))
+    : ((await secretDb.read()).key ?? (await secretDb.mutate((s) => (s.key ||= randomBytes(32).toString("hex")))));
   cachedKey = Buffer.from(hex, "hex");
   return cachedKey;
 }
@@ -89,15 +100,14 @@ function safeEqual(a: string, b: string): boolean {
 
 /* --------------------------------- codes --------------------------------- */
 
-type OtpRecord = {
-  hash: string; // HMAC of mobile:code
-  expires: number; // ms
-  tries: number; // wrong tries so far
-  sentAt: number; // ms, for the resend timer
-  sends: number[]; // ms of recent sends (rate limit)
-};
+type OtpRecord = OtpRow; // hash: HMAC of mobile:code; times in ms; see lib/pg/driver.ts
 
 const otpDb = jsonFile<Record<string, OtpRecord>>("driver-otp.json", () => ({}));
+
+// The stored record for a mobile, read without a lock.
+async function otpRecord(mobile: string): Promise<OtpRecord | undefined> {
+  return usingPostgres ? readOtp(mobile) : (await otpDb.read())[mobile];
+}
 
 export type SendResult =
   | { ok: true; devCode?: string; resendIn: number }
@@ -112,7 +122,7 @@ function blockedMinutes(sends: number[] | undefined, now: number): number {
 }
 
 export async function sendBlockedMinutes(input: string): Promise<number> {
-  return blockedMinutes((await otpDb.read())[mobileDigits(input)]?.sends, Date.now());
+  return blockedMinutes((await otpRecord(mobileDigits(input)))?.sends, Date.now());
 }
 
 async function deliver(mobile: string, code: string): Promise<string | null> {
@@ -138,33 +148,137 @@ async function deliver(mobile: string, code: string): Promise<string | null> {
   return "SMS is not set up yet, so we can't send a code. Please call the office.";
 }
 
+// What a send decided under the store's lock: the refusal, or the code and the
+// record to save for it.
+type Planned = { error: SendResult } | { code: string; rec: OtpRecord };
+
+// tries value of a code whose SMS failed (see issue()): no code reached the phone.
+// Past MAX_TRIES, so it is unusable like any spent code; one more than MAX_TRIES
+// tells it apart from a code that was spent by wrong guesses.
+const UNDELIVERED = MAX_TRIES + 1;
+
+// The limit checks, and the record for a new code when they pass. No I/O.
+function plan(mobile: string, now: number, prev: OtpRecord | undefined, key: Buffer): Planned {
+  if (prev && now - prev.sentAt < RESEND_SECONDS * 1000) {
+    const wait = Math.ceil((prev.sentAt + RESEND_SECONDS * 1000 - now) / 1000);
+    const error = prev.tries === UNDELIVERED ? `Couldn't send the code. Try again in ${wait} ${wait === 1 ? "second" : "seconds"}.` : "A code was just sent. Wait a few seconds.";
+    return { error: { ok: false, error, resendIn: wait } };
+  }
+  const recent = (prev?.sends ?? []).filter((t) => now - t < 60 * 60 * 1000);
+  const blockedMin = blockedMinutes(recent, now);
+  if (blockedMin) return { error: { ok: false, error: `Too many codes asked. Ask again in ${blockedMin} ${blockedMin === 1 ? "minute" : "minutes"}.`, blockedMin } };
+
+  const code = !WEBHOOK && DEMO_CODE ? DEMO_CODE : String(randomInt(0, 1_000_000)).padStart(6, "0");
+  return { code, rec: { hash: hmac(key, `${mobile}:${code}`), expires: now + CODE_MINUTES * 60 * 1000, tries: 0, sentAt: now, sends: [...recent, now] } };
+}
+
+// Shared by both stores. `reserve` runs `check` on the stored record under the
+// store's lock and saves the record it returns (long-expired ones are pruned
+// first). `unusable` marks the record with this hash as used up, under the lock.
+type CodeStore = {
+  reserve: (check: (cur: OtpRecord | undefined) => Planned) => Promise<Planned>;
+  unusable: (hash: string) => Promise<void>;
+};
+
+// Reserve, then send. The limits are checked and the new record saved in one
+// short locked step; the SMS goes out with no lock or connection held. If the
+// SMS fails, its record is marked unusable (tries = UNDELIVERED) but stays, so
+// the send still counts against the cooldown and the hourly limit.
+async function issue(mobile: string, now: number, key: Buffer, store: CodeStore): Promise<SendResult> {
+  const planned = await store.reserve((cur) => plan(mobile, now, cur, key));
+  if ("error" in planned) return planned.error;
+
+  const failed = await deliver(mobile, planned.code);
+  if (!failed) return { ok: true, resendIn: RESEND_SECONDS, ...(SHOW_CODE_ON_SCREEN ? { devCode: planned.code } : {}) };
+  // The user gets the delivery error either way, so a failure here is only logged.
+  await store.unusable(planned.rec.hash).catch((e) => console.error("[driver-app] could not mark an undelivered code unusable:", e instanceof Error ? e.message : e));
+  return { ok: false, error: failed };
+}
+
+// Counts this send against the address, then the overall cap. A send over the
+// address limit is refused without using up the overall one. Returns when the
+// capped window ends (ms), or 0 when neither cap is reached.
+async function sendCappedUntil(ip: string): Promise<number> {
+  const byIp = await bump(`otp-send:ip:${ip}`, SEND_WINDOW_MS);
+  if (byIp.count > MAX_SENDS_PER_IP_PER_HOUR) return byIp.resetAt;
+  const all = await bump("otp-send:all", SEND_WINDOW_MS);
+  return all.count > MAX_SENDS_ALL_PER_HOUR ? all.resetAt : 0;
+}
+
 export async function sendCode(input: string): Promise<SendResult> {
   const mobile = mobileDigits(input);
   if (!mobile) return { ok: false, error: "Enter a 10-digit Indian mobile number." };
 
   const now = Date.now();
-  const prev = (await otpDb.read())[mobile];
-  if (prev && now - prev.sentAt < RESEND_SECONDS * 1000) {
-    return { ok: false, error: "A code was just sent. Wait a few seconds.", resendIn: Math.ceil((prev.sentAt + RESEND_SECONDS * 1000 - now) / 1000) };
-  }
-  const recent = (prev?.sends ?? []).filter((t) => now - t < 60 * 60 * 1000);
-  const blockedMin = blockedMinutes(recent, now);
-  if (blockedMin) return { ok: false, error: `Too many codes asked. Ask again in ${blockedMin} ${blockedMin === 1 ? "minute" : "minutes"}.`, blockedMin };
-
-  const code = !WEBHOOK && DEMO_CODE ? DEMO_CODE : String(randomInt(0, 1_000_000)).padStart(6, "0");
-  const failed = await deliver(mobile, code);
-  if (failed) return { ok: false, error: failed };
-
+  const pruneBefore = now - 24 * 60 * 60 * 1000;
   const key = await sessionKey();
-  await otpDb.mutate((all) => {
-    // Drop long-expired records so the file stays small.
-    for (const [m, r] of Object.entries(all)) if (r.expires < now - 24 * 60 * 60 * 1000) delete all[m];
-    all[mobile] = { hash: hmac(key, `${mobile}:${code}`), expires: now + CODE_MINUTES * 60 * 1000, tries: 0, sentAt: now, sends: [...recent, now] };
+  // The per-number rules first (read only); the reserve step below checks them again under the lock.
+  const pre = plan(mobile, now, await otpRecord(mobile), key);
+  if ("error" in pre) return pre.error;
+  const capUntil = await sendCappedUntil(clientIp(await headers()));
+  if (capUntil) {
+    const min = Math.max(1, Math.ceil((capUntil - now) / 60000));
+    return { ok: false, error: `Too many code requests. Try again in ${min} ${min === 1 ? "minute" : "minutes"}.` };
+  }
+  if (usingPostgres) {
+    // The limit check and the new record run under the number's lock, so two
+    // taps at once can't both pass the resend cooldown. The lock is released
+    // before the SMS goes out.
+    return issue(mobile, now, key, {
+      reserve: (check) =>
+        lockOtp(mobile, async ({ cur, save, prune }) => {
+          const p = check(cur);
+          if ("rec" in p) {
+            await prune(pruneBefore); // drop long-expired records, as the file store does
+            await save(p.rec);
+          }
+          return p;
+        }),
+      unusable: (hash) =>
+        lockOtp(mobile, async ({ cur, save }) => {
+          if (cur?.hash === hash) await save({ ...cur, tries: UNDELIVERED });
+        }),
+    });
+  }
+  return issue(mobile, now, key, {
+    reserve: (check) =>
+      otpDb.mutate((all) => {
+        const p = check(all[mobile]);
+        if ("rec" in p) {
+          // Drop long-expired records so the file stays small.
+          for (const [m, r] of Object.entries(all)) if (r.expires < pruneBefore) delete all[m];
+          all[mobile] = p.rec;
+        }
+        return p;
+      }),
+    unusable: (hash) =>
+      otpDb.mutate((all) => {
+        const r = all[mobile];
+        if (r?.hash === hash) r.tries = UNDELIVERED;
+      }),
   });
-  return { ok: true, resendIn: RESEND_SECONDS, ...(SHOW_CODE_ON_SCREEN ? { devCode: code } : {}) };
 }
 
 export type VerifyResult = { ok: true } | { ok: false; error: string; triesLeft: number };
+
+// Checks a typed code against the stored record. `wrong` = a guess that counts
+// against the tries (the caller saves that).
+function judge(r: OtpRecord | undefined, mobile: string, code: string, key: Buffer, now: number): { result: VerifyResult; wrong: boolean } {
+  if (!r || r.tries >= MAX_TRIES) return { result: { ok: false, error: "This code can’t be used any more. Send a new code.", triesLeft: 0 }, wrong: false };
+  if (r.expires < now) return { result: { ok: false, error: "This code has expired. Send a new code.", triesLeft: 0 }, wrong: false };
+  if (!safeEqual(r.hash, hmac(key, `${mobile}:${code}`))) {
+    const left = MAX_TRIES - (r.tries + 1);
+    return {
+      result: {
+        ok: false,
+        error: left > 0 ? `Code did not match. ${left} ${left === 1 ? "try" : "tries"} left.` : "Code did not match. Send a new code.",
+        triesLeft: left,
+      },
+      wrong: true,
+    };
+  }
+  return { result: { ok: true }, wrong: false };
+}
 
 export async function verifyCode(input: string, code: string): Promise<VerifyResult> {
   const mobile = mobileDigits(input);
@@ -174,22 +288,21 @@ export async function verifyCode(input: string, code: string): Promise<VerifyRes
   const key = await sessionKey();
   const now = Date.now();
 
-  const result = await otpDb.mutate((all): VerifyResult => {
-    const r = all[mobile];
-    if (!r || r.tries >= MAX_TRIES) return { ok: false, error: "This code can’t be used any more. Send a new code.", triesLeft: 0 };
-    if (r.expires < now) return { ok: false, error: "This code has expired. Send a new code.", triesLeft: 0 };
-    if (!safeEqual(r.hash, hmac(key, `${mobile}:${code}`))) {
-      r.tries += 1;
-      const left = MAX_TRIES - r.tries;
-      return {
-        ok: false,
-        error: left > 0 ? `Code did not match. ${left} ${left === 1 ? "try" : "tries"} left.` : "Code did not match. Send a new code.",
-        triesLeft: left,
-      };
-    }
-    delete all[mobile];
-    return { ok: true };
-  });
+  // Postgres: check and counter update happen under the number's lock.
+  const result = usingPostgres
+    ? await lockOtp(mobile, async ({ cur, save }) => {
+        const j = judge(cur, mobile, code, key, now);
+        if (cur && j.wrong) await save({ ...cur, tries: cur.tries + 1 });
+        else if (j.result.ok) await save(null);
+        return j.result;
+      })
+    : await otpDb.mutate((all): VerifyResult => {
+        const r = all[mobile];
+        const j = judge(r, mobile, code, key, now);
+        if (r && j.wrong) r.tries += 1;
+        else if (j.result.ok) delete all[mobile];
+        return j.result;
+      });
   // Slow down guessing a little.
   if (!result.ok) await new Promise((r) => setTimeout(r, 600));
   return result;
@@ -197,7 +310,7 @@ export async function verifyCode(input: string, code: string): Promise<VerifyRes
 
 // Seconds until another code may be sent (code screen timer).
 export async function resendWait(input: string): Promise<number> {
-  const r = (await otpDb.read())[mobileDigits(input)];
+  const r = await otpRecord(mobileDigits(input));
   return r ? Math.max(0, Math.ceil((r.sentAt + RESEND_SECONDS * 1000 - Date.now()) / 1000)) : 0;
 }
 
@@ -245,9 +358,13 @@ const onePhone = (mobile: string) => process.env.DRIVER_ONE_PHONE !== "off" && !
 async function claimPhone(mobile: string): Promise<string | undefined> {
   if (!onePhone(mobile)) return undefined;
   const id = randomBytes(16).toString("base64url");
-  await phonesDb.mutate((all) => {
-    all[mobile] = { id, at: Date.now() };
-  });
+  if (usingPostgres) {
+    await claimPhoneRow(mobile, id, Date.now());
+  } else {
+    await phonesDb.mutate((all) => {
+      all[mobile] = { id, at: Date.now() };
+    });
+  }
   (await cookies()).set(DRIVER_PHONE_COOKIE, id, {
     httpOnly: true,
     sameSite: "lax",
@@ -264,7 +381,7 @@ async function phoneReplaced(mobile: string, signedPhone?: string): Promise<numb
   if (!onePhone(mobile)) return null;
   const mine = signedPhone ?? (await cookies()).get(DRIVER_PHONE_COOKIE)?.value;
   if (!mine) return null;
-  const latest = (await phonesDb.read())[mobile];
+  const latest = usingPostgres ? await readPhone(mobile) : (await phonesDb.read())[mobile];
   return latest && !safeEqual(latest.id, mine) ? latest.at : null;
 }
 

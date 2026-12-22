@@ -19,10 +19,40 @@ import { buildDemoData } from "./demoData.mjs";
 //    instance has its own copy and it resets on restarts/redeploys — connect
 //    Redis before using the site for real.
 
+//
+// Postgres (STORAGE=postgres + DATABASE_URL) replaces all of the above for data:
+// every store module (lib/store.ts, lib/vendors.ts, …) then hands its calls to
+// lib/pg/*, and jsonFile() is not used. It is opt-in on purpose: connecting a
+// database in Vercel sets DATABASE_URL straight away, and the site must not switch
+// to an empty database before the data is imported (scripts/import-to-postgres.mjs).
+//
+// Uploads go to Vercel Blob (private store) when BLOB_READ_WRITE_TOKEN is set,
+// else to Redis or data/ as before.
+
 const REDIS_URL = (process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL || "").replace(/\/$/, "");
 const REDIS_TOKEN = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN || "";
-export const usingRedis = !!(REDIS_URL && REDIS_TOKEN);
-export const demoStorage = !usingRedis && !!process.env.VERCEL;
+export const usingPostgres = process.env.STORAGE === "postgres";
+// Blob only together with Postgres: connecting a Blob store must not hide the
+// uploads the live Redis/data site already has (they are copied across by
+// scripts/import-to-postgres.mjs at the switch).
+// Neon Object Storage (S3-compatible; the AWS_* variables the Neon integration
+// sets) is preferred: its files branch together with the database, so a test
+// branch never touches live files. Vercel Blob is the fallback.
+export const usingNeonFiles =
+  usingPostgres && !!(process.env.AWS_ENDPOINT_URL_S3 && process.env.AWS_ACCESS_KEY_ID && process.env.AWS_SECRET_ACCESS_KEY);
+export const FILES_BUCKET = process.env.FILES_BUCKET || "dumraoncab-files";
+export const usingBlob = usingPostgres && !usingNeonFiles && !!process.env.BLOB_READ_WRITE_TOKEN;
+export const usingRedis = !usingPostgres && !!(REDIS_URL && REDIS_TOKEN);
+const redisUploads = !usingNeonFiles && !usingBlob && !!(REDIS_URL && REDIS_TOKEN);
+export const demoStorage = !usingPostgres && !usingRedis && !!process.env.VERCEL;
+
+// SAVES_PAUSED=1: every write (both backends, and uploads) fails with this
+// message while reads keep working. Used for the few minutes of moving the
+// data to Postgres, so nothing (a website booking, a driver's trip step) is
+// written to the old store after it was copied.
+export const savesPaused = process.env.SAVES_PAUSED === "1";
+export const PAUSED_MESSAGE = "Saving is paused for a few minutes for maintenance. Please try again shortly.";
+const pausedError = () => Promise.reject(new Error(PAUSED_MESSAGE));
 
 export const DATA_DIR = demoStorage ? path.join(os.tmpdir(), "dumraoncab-data") : path.join(process.cwd(), "data");
 
@@ -45,9 +75,12 @@ function ensureDemoData(): Promise<void> {
   });
   return demoReady;
 }
-const PREFIX = "dc:"; // keeps this app's keys apart if the database is shared
+export const PREFIX = "dc:"; // keeps this app's keys apart if the database is shared
 
-async function redis<T = unknown>(...command: (string | number)[]): Promise<T> {
+// Redis is configured (used by lib/rateLimit.ts for counters when Postgres is off).
+export const redisConfigured = !!(REDIS_URL && REDIS_TOKEN);
+
+export async function redis<T = unknown>(...command: (string | number)[]): Promise<T> {
   const res = await fetch(REDIS_URL, {
     method: "POST",
     headers: { Authorization: `Bearer ${REDIS_TOKEN}`, "Content-Type": "application/json" },
@@ -177,7 +210,8 @@ export function jsonFile<T>(name: string, fallback: () => T) {
     }
   }
 
-  const locked = <R>(run: () => Promise<R>) => queued(file, () => (usingRedis ? withRedisLock(name, run) : withFileLock(file, run)));
+  const locked = <R>(run: () => Promise<R>): Promise<R> =>
+    savesPaused ? pausedError() : queued(file, () => (usingRedis ? withRedisLock(name, run) : withFileLock(file, run)));
 
   // Serialised read-modify-write: `fn` edits the data in place and the result
   // is saved atomically.
@@ -204,8 +238,75 @@ export function jsonFile<T>(name: string, fallback: () => T) {
 
 export type UploadFolder = "uploads" | "vendor-docs";
 
+// Vercel Blob: one private store, pathname "<folder>/<name>". Nothing is served
+// from Blob URLs directly; /uploads/[file] and /admin/vendor-docs/[file] read
+// the bytes server-side, so vendor documents stay staff-only.
+const BLOB_TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", pdf: "application/pdf" };
+// Names are always server-made "<uuid>.<ext>". Checked here too, so no caller
+// can ever steer a path into the other folder (e.g. "../vendor-docs/…").
+const UPLOAD_NAME = /^[a-f0-9-]{36}\.(jpg|png|webp|pdf)$/;
+function blobPath(folder: UploadFolder, name: string): string {
+  if (!UPLOAD_NAME.test(name)) throw new Error("Invalid upload name.");
+  return `${folder}/${name}`;
+}
+
+// Neon Object Storage: one private bucket (FILES_BUCKET), key "<folder>/<name>",
+// path-style addressing as Neon requires. Credentials, endpoint and region come
+// from the standard AWS_* variables. Never served from bucket URLs directly.
+type S3 = import("@aws-sdk/client-s3").S3Client;
+const s3State = globalThis as { __dcS3?: Promise<S3> };
+const s3 = () =>
+  (s3State.__dcS3 ??= import("@aws-sdk/client-s3").then(({ S3Client }) => new S3Client({ forcePathStyle: true })));
+const s3Missing = (err: unknown, ...names: string[]) =>
+  !!err && typeof err === "object" && (names.includes((err as { name?: string }).name ?? "") || (err as { $metadata?: { httpStatusCode?: number } }).$metadata?.httpStatusCode === 404);
+
+async function s3Put(key: string, bytes: Buffer, contentType: string): Promise<void> {
+  const { PutObjectCommand, CreateBucketCommand } = await import("@aws-sdk/client-s3");
+  const client = await s3();
+  const put = () => client.send(new PutObjectCommand({ Bucket: FILES_BUCKET, Key: key, Body: bytes, ContentType: contentType }));
+  try {
+    await put();
+  } catch (err) {
+    if (!s3Missing(err, "NoSuchBucket")) throw err;
+    // First upload on a new database branch: create the (private) bucket, then retry.
+    await client.send(new CreateBucketCommand({ Bucket: FILES_BUCKET })).catch((e) => {
+      if (!["BucketAlreadyOwnedByYou", "BucketAlreadyExists"].includes((e as { name?: string }).name ?? "")) throw e;
+    });
+    await put();
+  }
+}
+
+async function s3Get(key: string): Promise<Buffer | null> {
+  const { GetObjectCommand } = await import("@aws-sdk/client-s3");
+  try {
+    const res = await (await s3()).send(new GetObjectCommand({ Bucket: FILES_BUCKET, Key: key }));
+    return res.Body ? Buffer.from(await res.Body.transformToByteArray()) : null;
+  } catch (err) {
+    if (s3Missing(err, "NoSuchKey", "NoSuchBucket", "NotFound")) return null;
+    throw err;
+  }
+}
+
 export async function putUpload(folder: UploadFolder, name: string, bytes: Buffer): Promise<void> {
-  if (usingRedis) {
+  if (savesPaused) return pausedError();
+  if (usingNeonFiles) {
+    await s3Put(blobPath(folder, name), bytes, BLOB_TYPES[name.split(".").pop() ?? ""] ?? "application/octet-stream");
+    return;
+  }
+  if (usingBlob) {
+    const { put } = await import("@vercel/blob");
+    await put(blobPath(folder, name), bytes, {
+      access: "private",
+      addRandomSuffix: false,
+      allowOverwrite: false,
+      contentType: BLOB_TYPES[name.split(".").pop() ?? ""] ?? "application/octet-stream",
+    });
+    return;
+  }
+  if (usingPostgres && process.env.VERCEL && !redisUploads) {
+    throw new Error("Uploads need file storage: connect Neon Object Storage (AWS_* variables) or a Vercel Blob store.");
+  }
+  if (redisUploads) {
     await redis("SET", `${PREFIX}file:${folder}:${name}`, bytes.toString("base64"));
     return;
   }
@@ -215,7 +316,19 @@ export async function putUpload(folder: UploadFolder, name: string, bytes: Buffe
 
 // The file's bytes, or null when it doesn't exist.
 export async function getUpload(folder: UploadFolder, name: string): Promise<Buffer | null> {
-  if (usingRedis) {
+  if (usingNeonFiles) return s3Get(blobPath(folder, name));
+  if (usingBlob) {
+    const { get, BlobNotFoundError } = await import("@vercel/blob");
+    try {
+      const res = await get(blobPath(folder, name), { access: "private" });
+      if (!res || res.statusCode !== 200) return null;
+      return Buffer.from(await new Response(res.stream).arrayBuffer());
+    } catch (err) {
+      if (err instanceof BlobNotFoundError) return null;
+      throw err;
+    }
+  }
+  if (redisUploads) {
     const b64 = await redis<string | null>("GET", `${PREFIX}file:${folder}:${name}`);
     return b64 == null ? null : Buffer.from(b64, "base64");
   }
@@ -228,7 +341,20 @@ export async function getUpload(folder: UploadFolder, name: string): Promise<Buf
 }
 
 export async function removeUpload(folder: UploadFolder, name: string): Promise<void> {
-  if (usingRedis) {
+  if (savesPaused) return pausedError();
+  if (usingNeonFiles) {
+    if (!UPLOAD_NAME.test(name)) return; // never one of ours: nothing to delete
+    const { DeleteObjectCommand } = await import("@aws-sdk/client-s3");
+    await (await s3()).send(new DeleteObjectCommand({ Bucket: FILES_BUCKET, Key: blobPath(folder, name) })).catch(() => {});
+    return;
+  }
+  if (usingBlob) {
+    if (!UPLOAD_NAME.test(name)) return; // never one of ours: nothing to delete
+    const { del } = await import("@vercel/blob");
+    await del(blobPath(folder, name)).catch(() => {});
+    return;
+  }
+  if (redisUploads) {
     await redis("DEL", `${PREFIX}file:${folder}:${name}`).catch(() => {});
     return;
   }

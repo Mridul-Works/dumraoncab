@@ -24,14 +24,14 @@ import {
   type VendorKind,
   type WorkPlace,
 } from "@/lib/vendors";
-import { refreshAdmin } from "./form";
+import { isDate as isCalendarDate, refreshAdmin } from "./form";
 
 // Server Actions for the admin Vendors section (Figma Flow 6). Every action
 // checks the staff session first; vendor documents live in data/vendor-docs.
 
 const clean = (v: unknown, max = 200) => (typeof v === "string" ? v.trim().slice(0, max) : "");
 const digits10 = (m: string) => m.replace(/\D/g, "").replace(/^91(?=\d{10}$)/, "");
-const isDate = (s: unknown): s is string => typeof s === "string" && /^\d{4}-\d{2}-\d{2}$/.test(s) && !Number.isNaN(Date.parse(s));
+const isDate = (s: unknown): s is string => typeof s === "string" && isCalendarDate(s);
 const fmtMobile = (d: string) => `+91 ${d.slice(0, 5)} ${d.slice(5)}`;
 const event = (text: string, by: "staff" | "vendor" = "staff") => ({ at: new Date().toISOString(), text, by });
 

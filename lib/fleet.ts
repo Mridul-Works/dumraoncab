@@ -1,33 +1,30 @@
-import { jsonFile } from "./db";
+import { jsonFile, usingPostgres } from "./db";
 import type { Car } from "./catalogTypes";
-import { seedFleet } from "./site";
+import { seedCars, slugify, type CarInput } from "./fleetRules";
 import { istDate, tripKey, type Booking } from "./bookingTypes";
 import { listBookings } from "./store";
+import * as pg from "./pg/fleet";
 
 // Fleet store (data/fleet.json). Until staff save a change, the fleet is the
 // seed list in lib/site.ts.
 
-const db = jsonFile<Car[]>("fleet.json", () => seedFleet.map((c) => ({ ...c, number: "", shown: true })));
+export type { CarInput } from "./fleetRules";
+
+const db = jsonFile<Car[]>("fleet.json", () => seedCars());
 
 export async function listCars(): Promise<Car[]> {
+  if (usingPostgres) return pg.listCars();
   return db.read();
 }
 
 export async function getCar(id: string): Promise<Car | undefined> {
+  if (usingPostgres) return pg.getCar(id);
   return (await db.read()).find((c) => c.id === id);
 }
 
-const slugify = (s: string) =>
-  s
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48) || "car";
-
-export type CarInput = Omit<Car, "id" | "createdAt" | "updatedAt" | "updatedBy" | "odometerKm" | "odometerDate" | "nextServiceKm" | "nextServiceDate">;
-
 // `by` is the admin email shown as "Last updated … by …" on the edit page.
 export function createCar(input: CarInput, by?: string) {
+  if (usingPostgres) return pg.createCar(input, by);
   return db.mutate((list) => {
     const base = slugify(input.number ? `${input.name} ${input.number.slice(-4)}` : input.name);
     let id = base;
@@ -39,6 +36,7 @@ export function createCar(input: CarInput, by?: string) {
 }
 
 export function updateCar(id: string, patch: Partial<Omit<Car, "id" | "createdAt" | "updatedBy">>, by?: string) {
+  if (usingPostgres) return pg.updateCar(id, patch, by);
   return db.mutate((list) => {
     const car = list.find((c) => c.id === id);
     if (!car) return null;
@@ -53,6 +51,7 @@ export function updateCar(id: string, patch: Partial<Omit<Car, "id" | "createdAt
 }
 
 export function deleteCar(id: string) {
+  if (usingPostgres) return pg.deleteCar(id);
   return db.mutate((list) => {
     const i = list.findIndex((c) => c.id === id);
     if (i === -1) return null;
@@ -61,8 +60,8 @@ export function deleteCar(id: string) {
 }
 
 // Trips still to run in this car (Figma 4.9: a car with trips coming up can't
-// be deleted). Live bookings dated today or later — or with no date yet, which
-// are still live — soonest first (undated last).
+// be deleted). Live bookings dated today or later, or with no date yet (which
+// are still live), soonest first (undated last).
 export async function upcomingTrips(carId: string): Promise<Booking[]> {
   const today = istDate();
   return (await listBookings())

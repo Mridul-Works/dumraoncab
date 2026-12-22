@@ -1,9 +1,10 @@
 import { randomUUID } from "crypto";
 import { redirect } from "next/navigation";
-import { jsonFile, putUpload } from "./db";
+import { jsonFile, putUpload, usingPostgres } from "./db";
 import { getDriverSession, replacedSession, requireDriverSession } from "./driverAuth";
+import { deleteDraftData, editDraftData, getDraftData, getPrefsRow, setPrefsRow } from "./pg/driver";
 import { findVendorByMobile } from "./vendors";
-import { listBookings, getBooking, updateBooking } from "./store";
+import { listBookingsForVendor, getBooking, updateBooking } from "./store";
 import { istDate, type Booking, type DriverTrip } from "./bookingTypes";
 import type { Vendor, VendorCar, VendorDoc } from "./vendorTypes";
 
@@ -26,10 +27,12 @@ export type DriverPrefs = {
 const prefsDb = jsonFile<Record<string, DriverPrefs>>("driver-app.json", () => ({}));
 
 export async function getPrefs(vendorId: string): Promise<DriverPrefs> {
+  if (usingPostgres) return getPrefsRow(vendorId);
   return (await prefsDb.read())[vendorId] ?? {};
 }
 
-export function setPrefs(vendorId: string, fn: (p: DriverPrefs) => void) {
+export function setPrefs(vendorId: string, fn: (p: DriverPrefs) => void): Promise<DriverPrefs> {
+  if (usingPostgres) return setPrefsRow(vendorId, fn);
   return prefsDb.mutate((all) => {
     const p = (all[vendorId] ??= {});
     fn(p);
@@ -59,10 +62,19 @@ export const emptyDraft = (): Draft => ({ name: "", carChoice: "own", place: "",
 const draftDb = jsonFile<Record<string, Draft>>("driver-drafts.json", () => ({}));
 
 export async function getDraft(mobile: string): Promise<Draft> {
+  if (usingPostgres) return { ...emptyDraft(), ...(await getDraftData<Draft>(mobile)) };
   return { ...emptyDraft(), ...(await draftDb.read())[mobile] };
 }
 
 export function updateDraft(mobile: string, fn: (d: Draft) => void) {
+  if (usingPostgres) {
+    return editDraftData<Draft>(mobile, (current) => {
+      const d = { ...emptyDraft(), ...current };
+      fn(d);
+      d.updatedAt = new Date().toISOString();
+      return d;
+    });
+  }
   return draftDb.mutate((all) => {
     const d = (all[mobile] = { ...emptyDraft(), ...all[mobile] });
     fn(d);
@@ -72,6 +84,7 @@ export function updateDraft(mobile: string, fn: (d: Draft) => void) {
 }
 
 export function deleteDraft(mobile: string) {
+  if (usingPostgres) return deleteDraftData(mobile);
   return draftDb.mutate((all) => {
     delete all[mobile];
   });
@@ -168,11 +181,11 @@ export const isDoneToday = (b: Booking) => b.status !== "cancelled" && !!b.trip?
 
 // Trips the office moved away from this driver that they haven't seen yet.
 export async function listMovedAway(vendorId: string): Promise<Booking[]> {
-  return (await listBookings()).filter((b) => b.movedFrom?.vendorId === vendorId && !b.movedFrom.seen && !isMine(b, vendorId));
+  return (await listBookingsForVendor(vendorId)).filter((b) => b.movedFrom?.vendorId === vendorId && !b.movedFrom.seen && !isMine(b, vendorId));
 }
 
 export async function listMyBookings(vendorId: string): Promise<Booking[]> {
-  return (await listBookings()).filter((b) => isMine(b, vendorId));
+  return (await listBookingsForVendor(vendorId)).filter((b) => isMine(b, vendorId));
 }
 
 // Read one of this driver's bookings, or null when it isn't theirs.

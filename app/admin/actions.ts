@@ -2,12 +2,12 @@
 
 import { redirect } from "next/navigation";
 import {
+  claimSignInAttempt,
   clearFailedSignIns,
   credentialsMatch,
   endSession,
-  lockedUntil,
   pausedMessage,
-  recordFailedSignIn,
+  rememberDevice,
   requireAdmin,
   safeNext,
   startSession,
@@ -17,7 +17,7 @@ import { BOOKING_STATUSES, type BookingStatus } from "@/lib/bookingTypes";
 import { getCar } from "@/lib/fleet";
 import { addBooking, deleteBooking, getBooking, listBookings, updateBooking } from "@/lib/store";
 import { getVendor } from "@/lib/vendors";
-import { field, money, refreshAdmin } from "./form";
+import { field, isDate, isTime, money, refreshAdmin } from "./form";
 import { findCarBusy, findRepeat, type NewBookingResult } from "@/components/admin/newbooking/save";
 
 /* ---------------------------------- session ---------------------------------- */
@@ -28,23 +28,23 @@ export async function login(_prev: LoginState, formData: FormData): Promise<Logi
   if (!email || !password) return { error: "Enter your email and password.", email };
 
   // Figma 1.8: five wrong tries pause sign-in from this address for 15 minutes.
-  const until = await lockedUntil();
-  if (until) return { error: pausedMessage(until), email, lockedUntil: until };
+  // The attempt is counted before the password is checked, so parallel guesses can't slip past.
+  const claim = await claimSignInAttempt();
+  if (!claim.ok) return { error: pausedMessage(claim.until), email, lockedUntil: claim.until };
 
   if (!(await credentialsMatch(email, password))) {
     // Slow down guessing.
     await new Promise((r) => setTimeout(r, 800));
-    const left = await recordFailedSignIn();
-    if (!left) {
-      const paused = await lockedUntil();
-      return { error: pausedMessage(paused), email, lockedUntil: paused };
-    }
+    if (!claim.left) return { error: pausedMessage(claim.until), email, lockedUntil: claim.until };
     // Figma 1.2
-    return { error: `Incorrect email or password. ${left} ${left === 1 ? "try" : "tries"} left.`, email };
+    return { error: `Incorrect email or password. ${claim.left} ${claim.left === 1 ? "try" : "tries"} left.`, email };
   }
 
   await clearFailedSignIns();
-  await startSession(email, password, formData.get("remember") === "on");
+  const remember = formData.get("remember") === "on";
+  await startSession(email, password, remember);
+  // Only "Keep me signed in" marks this browser as a known device.
+  if (remember) await rememberDevice();
   // Figma 1.7: back to the page the session ended on.
   redirect(safeNext(formData.get("next")) || "/admin");
 }
@@ -203,6 +203,9 @@ export async function createBooking(_prev: NewBookingResult, formData: FormData)
   const date = field(formData, "date", 20);
   const time = field(formData, "time", 20);
   const to = field(formData, "to");
+  // Dates and times are optional, but a value that isn't a real day or clock time would fail in the database.
+  if (date && !isDate(date)) return { error: "Pick a valid date." };
+  if (time && !isTime(time)) return { error: "Pick a valid time." };
 
   // Checks before anything is written: a repeat of a trip already saved (3B.17,
   // unless staff chose "Save anyway"), then the assigned car being out (3B.16).

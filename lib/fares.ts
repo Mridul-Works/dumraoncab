@@ -1,9 +1,11 @@
-import { jsonFile } from "./db";
+import { jsonFile, usingPostgres } from "./db";
 import type { Fares } from "./catalogTypes";
 import { routes as siteRoutes, seedFares } from "./site";
+import { latestFares, publishFares } from "./pg/settings";
 
-// Fares store (data/fares.json). Until staff publish a change, fares are the
-// seed values in lib/site.ts.
+// Fares store (data/fares.json, or with STORAGE=postgres the newest row of
+// fare_versions). Until staff publish a change, fares are the seed values in
+// lib/site.ts.
 //
 // On top of the public `Fares` shape the admin keeps three lists of its own
 // (Figma Flow 5 · 5.7–5.14): routes staff added that have no page in
@@ -35,6 +37,9 @@ export type FaresDoc = {
 
 const db = jsonFile<Stored | null>("fares.json", () => null);
 
+// The live stored document, or null when nothing was published yet.
+const readStored = (): Promise<Stored | null> => (usingPostgres ? latestFares<Stored>() : db.read());
+
 // Fare notes saved before the item/value table: "Item: value" splits in two,
 // anything else becomes an item with no value.
 const extrasFromRules = (rules: string[]): FareExtra[] =>
@@ -48,7 +53,7 @@ const extrasFromRules = (rules: string[]): FareExtra[] =>
 export const extraLine = (e: Pick<FareExtra, "label" | "value">) => (e.value ? `${e.label}: ${e.value}` : e.label);
 
 async function load(): Promise<FaresDoc> {
-  const saved = await db.read();
+  const saved = await readStored();
   const removed = saved?.removedRoutes ?? [];
   const custom = saved?.customRoutes ?? [];
   const extras = saved?.extras ?? extrasFromRules(saved?.rules ?? seedFares.rules);
@@ -98,6 +103,8 @@ export async function saveFares(
     removedRoutes: extra.removedRoutes,
     updatedAt: new Date().toISOString(),
   };
-  await db.replace(stored);
+  // Postgres: a new fare_versions row; the file store overwrites its one document.
+  if (usingPostgres) await publishFares(stored);
+  else await db.replace(stored);
   return stored;
 }

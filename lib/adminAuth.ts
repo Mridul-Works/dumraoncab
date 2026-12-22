@@ -2,7 +2,9 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "crypto";
 import { promisify } from "util";
-import { demoStorage, jsonFile } from "./db";
+import { demoStorage, jsonFile, usingPostgres } from "./db";
+import { storedSecret } from "./pg/settings";
+import { bump, clear, clientIp, peek } from "./rateLimit";
 
 const scryptAsync = promisify(scrypt) as (pw: string, salt: string, len: number, opts: object) => Promise<Buffer>;
 
@@ -82,8 +84,11 @@ async function serverKey(): Promise<Buffer | null> {
   // instances; fall back to the password-derived key carried in the cookie.
   if (demoStorage) return null;
   if (!storedKey) {
-    // mutate() is serialised, so two first requests can't make two keys.
-    const hex = await secretDb.mutate((s) => (s.key ||= randomBytes(32).toString("hex")));
+    // The store keeps the first key (mutate() is serialised, app_secrets insert
+    // does nothing on a conflict), so two first requests can't make two keys.
+    const hex = usingPostgres
+      ? await storedSecret("admin-secret", randomBytes(32).toString("hex"))
+      : ((await secretDb.read()).key ?? (await secretDb.mutate((s) => (s.key ||= randomBytes(32).toString("hex")))));
     storedKey = Buffer.from(hex, "hex");
   }
   return storedKey;
@@ -117,41 +122,38 @@ export async function startSession(email: string, password: string, remember = t
 }
 
 /* ------------------------------ sign-in attempts ------------------------------ */
-// Figma 1.2: "Incorrect email or password. 4 tries left." Five wrong tries from
-// one address lock sign-in from it for 15 minutes. Kept in memory, so a server
-// restart clears it — it slows guessing down, it is not an audit log.
+// Figma 1.2: "Incorrect email or password. 4 tries left." Five tries from one
+// address lock sign-in from it for 15 minutes. The counts live in the shared
+// rate-limit store (Postgres, Redis or memory, see lib/rateLimit.ts), so every
+// server instance sees them and a restart doesn't clear them.
+// Each attempt is counted before its password is checked (claimSignInAttempt),
+// so parallel guesses can't all pass the limit at once.
 export const MAX_TRIES = 5;
 const LOCK_MS = 15 * 60 * 1000;
-const attempts = new Map<string, { fails: number; first: number }>();
 // The address comes from X-Forwarded-For, which a client can fake to dodge the
-// per-address lock. So also cap wrong tries across all addresses: past 30 in
-// 15 minutes, sign-in pauses for everyone until the window clears.
+// per-address lock. So also cap attempts across all addresses: past 30 in
+// 15 minutes, sign-in pauses for everyone until the window clears. Only attempts
+// from addresses under their own limit count here, so one address can't fill it.
+// A browser that signed in before (device cookie) still gets through this cap.
 const GLOBAL_MAX = 30;
-let globalFails: number[] = [];
-const globalRecent = () => (globalFails = globalFails.filter((t) => Date.now() - t < LOCK_MS));
-
-async function clientKey(): Promise<string> {
-  const h = await headers();
-  return (h.get("x-forwarded-for")?.split(",")[0] || h.get("x-real-ip") || "local").trim();
-}
-
-function current(key: string) {
-  const a = attempts.get(key);
-  if (a && Date.now() - a.first > LOCK_MS) {
-    attempts.delete(key);
-    return undefined;
-  }
-  return a;
-}
+const IP_KEY = async () => `admin-login:ip:${clientIp(await headers())}`;
+const ALL_KEY = "admin-login:all";
 
 // When this address may try again (ms timestamp), or 0 when it isn't locked.
-// Figma 1.8: the button reads "Try again at 10:05 AM".
+// Read only, for the login page. Figma 1.8: the button reads "Try again at 10:05 AM".
+// When several limits apply, the latest one, so the button doesn't wake too early.
 export async function lockedUntil(): Promise<number> {
-  const recent = globalRecent();
-  if (recent.length >= GLOBAL_MAX) return recent[0] + LOCK_MS;
-  const a = current(await clientKey());
-  if (!a || a.fails < MAX_TRIES) return 0;
-  return a.first + LOCK_MS;
+  const [all, ip] = await Promise.all([peek(ALL_KEY), IP_KEY().then(peek)]);
+  let until = ip.count >= MAX_TRIES ? ip.resetAt : 0;
+  if (all.count >= GLOBAL_MAX) {
+    const device = await knownDevice();
+    if (device == null) until = Math.max(until, all.resetAt);
+    else {
+      const d = await peek(DEVICE_KEY(device));
+      if (d.count >= DEVICE_MAX) until = Math.max(until, d.resetAt);
+    }
+  }
+  return until;
 }
 
 // Figma 1.8 inline error: "Too many wrong tries. Paused for 15 minutes."
@@ -160,24 +162,88 @@ export function pausedMessage(until: number): string {
   return `Too many wrong tries. Paused for ${min} ${min === 1 ? "minute" : "minutes"}.`;
 }
 
-// Record a wrong password; returns how many tries are left.
-export async function recordFailedSignIn(): Promise<number> {
-  const key = await clientKey();
-  const a = current(key) ?? { fails: 0, first: Date.now() };
-  a.fails += 1;
-  attempts.set(key, a);
-  globalFails.push(Date.now());
-  if (attempts.size > 5000) attempts.delete(attempts.keys().next().value as string);
-  return Math.max(0, MAX_TRIES - a.fails);
+// Call before checking the password. Counts this attempt against the address
+// first; an address over its own limit is refused without touching the overall
+// counter. Otherwise the overall counter is bumped, and an attempt over the
+// overall cap is refused unless the browser has a valid device cookie.
+// `left` = tries left from this address after this attempt; `until` = when its window ends (ms).
+// A known device past the overall cap gets its own small budget (DEVICE_MAX per
+// window), so a copied device cookie can't open unlimited guessing.
+export async function claimSignInAttempt(): Promise<{ ok: true; left: number; until: number } | { ok: false; until: number }> {
+  const ip = await bump(await IP_KEY(), LOCK_MS);
+  if (ip.count > MAX_TRIES) return { ok: false, until: ip.resetAt };
+  const all = await bump(ALL_KEY, LOCK_MS);
+  let left = Math.max(0, MAX_TRIES - ip.count);
+  let until = ip.resetAt;
+  if (all.count >= GLOBAL_MAX) {
+    const device = await knownDevice();
+    if (device == null) {
+      if (all.count > GLOBAL_MAX) return { ok: false, until: Math.max(ip.resetAt, all.resetAt) };
+      // This attempt is the last one before the overall pause.
+      left = 0;
+      until = Math.max(ip.resetAt, all.resetAt);
+    } else {
+      const d = await bump(DEVICE_KEY(device), LOCK_MS);
+      if (d.count > DEVICE_MAX) return { ok: false, until: Math.max(ip.resetAt, d.resetAt) };
+      if (d.count === DEVICE_MAX) {
+        left = 0;
+        until = Math.max(ip.resetAt, d.resetAt);
+      }
+    }
+  }
+  return { ok: true, left, until };
+}
+
+/* ------------------------------- known device ------------------------------- */
+// After a correct password, the browser gets dc_admin_device (90 days). Its value
+// is "issuedAtMs.hmac", the HMAC made with the server signing key over the email
+// and issue time. Changing the key invalidates every device cookie. Without a
+// server key (demo storage) no cookie is set or honoured. Only the overall cap is
+// bypassed by it; the per-address limit still applies.
+const DEVICE_COOKIE = "dc_admin_device";
+const DEVICE_DAYS = 90;
+const DEVICE_MAX = 10; // tries per 15 minutes for one known device while the overall cap is hit
+const DEVICE_KEY = (issuedAt: number) => `admin-login:device:${issuedAt}`;
+
+async function deviceTag(issuedAt: number): Promise<string | null> {
+  const key = await serverKey();
+  return key ? sign(key, `admin-device:${EMAIL}:${issuedAt}`) : null;
+}
+
+// Call after a correct password (login): remembers this browser as a known device.
+export async function rememberDevice(): Promise<void> {
+  const issuedAt = Date.now();
+  const tag = await deviceTag(issuedAt);
+  if (!tag) return;
+  (await cookies()).set(DEVICE_COOKIE, `${issuedAt}.${tag}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: DEVICE_DAYS * 24 * 60 * 60,
+  });
+}
+
+// The device cookie's issue time when it is valid (it identifies the device for
+// its own budget), or null.
+async function knownDevice(): Promise<number | null> {
+  const [at, tag] = ((await cookies()).get(DEVICE_COOKIE)?.value ?? "").split(".");
+  const issuedAt = Number(at);
+  const now = Date.now();
+  if (!tag || !Number.isSafeInteger(issuedAt) || issuedAt > now || now - issuedAt > DEVICE_DAYS * 24 * 60 * 60 * 1000) return null;
+  const want = await deviceTag(issuedAt);
+  return want && safeEqual(tag, want) ? issuedAt : null;
 }
 
 export async function clearFailedSignIns(): Promise<void> {
-  attempts.delete(await clientKey());
+  await clear(await IP_KEY());
 }
 
 export async function endSession(): Promise<void> {
   const jar = await cookies();
   jar.delete(ADMIN_COOKIE);
+  // Signing out also forgets the device (a shared computer shouldn't keep it).
+  jar.delete(DEVICE_COOKIE);
 }
 
 export async function getAdminSession(): Promise<AdminSession | null> {

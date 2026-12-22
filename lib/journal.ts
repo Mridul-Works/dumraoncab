@@ -1,52 +1,48 @@
 import { randomUUID } from "crypto";
-import { jsonFile } from "./db";
-import { counts, meterKm, type DriverEntryInput, type FixReason, type JournalRecord } from "./journalTypes";
+import { jsonFile, usingPostgres } from "./db";
+import { counts, type DriverEntryInput, type FixReason, type JournalRecord } from "./journalTypes";
+import { fromDriver, KEEP_DELETED_MS, type EntryInput } from "./journalRules";
+import * as pg from "./pg/journal";
 
 // Daily Diary store (data/journal.json): one entry per trip actually run, with
 // what it earned and what it cost. Staff write entries in the admin; drivers
 // send theirs from the driver app, and the office checks them (Figma 4B.5–4B.7).
 
 export * from "./journalTypes";
+export type { EntryInput } from "./journalRules";
 
 const db = jsonFile<JournalRecord[]>("journal.json", () => []);
 
-// Deleted entries stay in the file for a while (marked deletedAt) so the
-// "Entry deleted · Undo" toast can bring them back (Figma 4C.10); they're
-// dropped for good on a later delete.
-const KEEP_DELETED_MS = 60 * 60 * 1000;
 const live = (e: JournalRecord) => !e.deletedAt;
 
 // Every entry, including driver entries still waiting for the office.
 // Newest day first; within a day, most recently logged first.
 export async function listAllEntries(): Promise<JournalRecord[]> {
+  if (usingPostgres) return pg.listAllEntries();
   const list = (await db.read()).filter(live);
   return list.sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
 }
 
-// The entries that count (staff entries + approved driver entries) — what
+// The entries that count (staff entries + approved driver entries): what
 // totals, the dashboard, fleet and the CSV export use.
 export async function listEntries(): Promise<JournalRecord[]> {
+  if (usingPostgres) return pg.listEntries();
   return (await listAllEntries()).filter(counts);
 }
 
 export async function getEntry(id: string): Promise<JournalRecord | undefined> {
+  if (usingPostgres) return pg.getEntry(id);
   return (await db.read()).find((e) => e.id === id && live(e));
 }
 
 // A just-deleted entry, for the undo toast.
 export async function getDeletedEntry(id: string): Promise<JournalRecord | undefined> {
+  if (usingPostgres) return pg.getDeletedEntry(id);
   return (await db.read()).find((e) => e.id === id && !live(e));
 }
 
-// What the staff entry panel saves.
-export type EntryInput = Pick<
-  JournalRecord,
-  "date" | "carId" | "bookingId" | "customer" | "phone" | "from" | "to" | "roundTrip" | "km" | "fare" | "fuel" | "driverCut" | "note"
-> &
-  // Figma 4C: pickup time, driver, tolls/parking (as expenses) and "Paid by".
-  Partial<Pick<JournalRecord, "time" | "driver" | "expenses" | "payment">>;
-
 export function addEntry(input: EntryInput) {
+  if (usingPostgres) return pg.addEntry(input);
   return db.mutate((list) => {
     const entry: JournalRecord = { ...input, id: randomUUID(), createdAt: new Date().toISOString() };
     list.push(entry);
@@ -56,6 +52,7 @@ export function addEntry(input: EntryInput) {
 
 // Keeps what the staff form doesn't send (odometer, driver-entry fields …).
 export function updateEntry(id: string, input: EntryInput) {
+  if (usingPostgres) return pg.updateEntry(id, input);
   return db.mutate((list) => {
     const i = list.findIndex((e) => e.id === id && live(e));
     if (i === -1) return null;
@@ -67,6 +64,7 @@ export function updateEntry(id: string, input: EntryInput) {
 // Marks the entry deleted (it drops out of every list straight away) and
 // clears out entries deleted more than an hour ago.
 export function deleteEntry(id: string) {
+  if (usingPostgres) return pg.deleteEntry(id);
   return db.mutate((list) => {
     const now = Date.now();
     for (let j = list.length - 1; j >= 0; j--) {
@@ -82,6 +80,7 @@ export function deleteEntry(id: string) {
 
 // "Undo" on the delete toast.
 export function restoreEntry(id: string) {
+  if (usingPostgres) return pg.restoreEntry(id);
   return db.mutate((list) => {
     const e = list.find((x) => x.id === id && !live(x));
     if (!e) return null;
@@ -95,38 +94,10 @@ export function restoreEntry(id: string) {
 
 /* ------------------------- driver-submitted entries ------------------------- */
 
-function fromDriver(input: DriverEntryInput): Omit<JournalRecord, "id" | "createdAt"> {
-  return {
-    source: "driver",
-    vendorId: input.vendorId,
-    carId: input.carId,
-    date: input.date,
-    bookingId: input.bookingId || undefined,
-    customer: input.customer ?? "",
-    phone: input.phone || undefined,
-    from: input.from,
-    to: input.to,
-    roundTrip: input.roundTrip || undefined,
-    km: input.km ?? meterKm(input),
-    routeKm: input.routeKm,
-    odoStart: input.odoStart,
-    odoEnd: input.odoEnd,
-    odoStartPhoto: input.odoStartPhoto,
-    odoEndPhoto: input.odoEndPhoto,
-    startedAt: input.startedAt,
-    endedAt: input.endedAt,
-    fare: input.fare,
-    fuel: input.fuel ?? 0,
-    driverCut: input.driverCut ?? 0,
-    expenses: input.expenses?.length ? input.expenses : undefined,
-    payment: input.payment,
-    note: input.note ?? "",
-  };
-}
-
 // A driver sends a finished trip from the driver app. It arrives as
 // "submitted" and only counts in the Daily Diary once the office approves it.
 export function addDriverEntry(input: DriverEntryInput) {
+  if (usingPostgres) return pg.addDriverEntry(input);
   return db.mutate((list) => {
     const now = new Date().toISOString();
     const entry: JournalRecord = { ...fromDriver(input), id: randomUUID(), createdAt: now, submittedAt: now, status: "submitted" };
@@ -138,6 +109,7 @@ export function addDriverEntry(input: DriverEntryInput) {
 // The driver sends a fixed entry back after "Ask to fix". Only their own, and
 // only while it is not approved. Returns null when not allowed.
 export function resubmitDriverEntry(id: string, vendorId: string, input: DriverEntryInput) {
+  if (usingPostgres) return pg.resubmitDriverEntry(id, vendorId, input);
   return db.mutate((list) => {
     const i = list.findIndex((e) => e.id === id && live(e));
     const old = list[i];
@@ -148,13 +120,15 @@ export function resubmitDriverEntry(id: string, vendorId: string, input: DriverE
   });
 }
 
-// One driver's/owner's entries (all statuses), newest first — for the driver app.
+// One driver's/owner's entries (all statuses), newest first, for the driver app.
 export async function listEntriesForVendor(vendorId: string): Promise<JournalRecord[]> {
+  if (usingPostgres) return pg.listEntriesForVendor(vendorId);
   return (await listAllEntries()).filter((e) => e.vendorId === vendorId);
 }
 
 // Office: approve, with the money as checked (Fare / Fuel / Driver share).
 export function approveEntry(id: string, money: { fare: number; fuel: number; driverCut: number }) {
+  if (usingPostgres) return pg.approveEntry(id, money);
   return db.mutate((list) => {
     const e = list.find((x) => x.id === id && live(x));
     if (!e || e.source !== "driver") return null;
@@ -167,6 +141,7 @@ export function approveEntry(id: string, money: { fare: number; fuel: number; dr
 // Office: send the entry back to the driver with a note. It stays on hold.
 // `item` names what to fix for the toast ("toll receipt").
 export function askToFix(id: string, reason: FixReason, note: string, item?: string) {
+  if (usingPostgres) return pg.askToFix(id, reason, note, item);
   return db.mutate((list) => {
     const e = list.find((x) => x.id === id && live(x));
     if (!e || e.source !== "driver") return null;
@@ -178,6 +153,7 @@ export function askToFix(id: string, reason: FixReason, note: string, item?: str
 
 // Undo "Ask to fix" (toast, Figma 4B.12): back to waiting for a check.
 export function unaskToFix(id: string) {
+  if (usingPostgres) return pg.unaskToFix(id);
   return db.mutate((list) => {
     const e = list.find((x) => x.id === id && live(x));
     if (!e || e.status !== "fix") return null;
@@ -193,10 +169,12 @@ export function unaskToFix(id: string) {
 const services = jsonFile<Record<string, string[]>>("service-items.json", () => ({}));
 
 export async function getServiceItems(carId: string): Promise<string[]> {
+  if (usingPostgres) return pg.getServiceItems(carId);
   return (await services.read())[carId] ?? [];
 }
 
 export function setServiceItems(carId: string, items: string[]) {
+  if (usingPostgres) return pg.setServiceItems(carId, items);
   return services.mutate((all) => {
     if (items.length) all[carId] = items;
     else delete all[carId];
@@ -206,6 +184,7 @@ export function setServiceItems(carId: string, items: string[]) {
 
 // Undo an approval (toast "Undo"): back to waiting for a check.
 export function unapproveEntry(id: string) {
+  if (usingPostgres) return pg.unapproveEntry(id);
   return db.mutate((list) => {
     const e = list.find((x) => x.id === id && live(x));
     if (!e || e.status !== "approved") return null;

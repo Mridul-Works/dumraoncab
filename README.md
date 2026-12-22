@@ -41,7 +41,10 @@ server-rendered booking page.
 - Session: HMAC-signed httpOnly cookie, 7 days; changing the password signs everyone out.
   `/admin` is noindex and blocked in robots.txt.
 - Storage (`lib/db.ts`) picks itself:
-  - **Vercel / live:** Redis. In Vercel → Storage, add **Upstash for Redis** and connect
+  - **Postgres (recommended for going live):** Neon (database and Object Storage for uploads), switched
+    on with `STORAGE=postgres`. Setup, import and cut-over steps:
+    [docs/architecture/database.md](docs/architecture/database.md), section 6.
+  - **Vercel / live (current):** Redis. In Vercel → Storage, add **Upstash for Redis** and connect
     it to this project; that sets `KV_REST_API_URL` and `KV_REST_API_TOKEN`. Redeploy.
     Data, sign-in codes and uploads (photos, vendor documents) all live there.
   - **Vercel with no Redis yet — demo mode:** works with no setup. Data lives in each

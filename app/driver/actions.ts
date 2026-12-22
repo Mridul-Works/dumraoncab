@@ -37,6 +37,7 @@ import { addVendor, findVendorByMobile, updateVendor } from "@/lib/vendors";
 import { CAR_DOCS, DOC_LABELS, PERSON_DOCS, type VendorCar, type VendorDoc } from "@/lib/vendorTypes";
 import { saveVendorDoc } from "@/lib/vendorDocs";
 import { addDriverEntry, getEntry, resubmitDriverEntry, type DriverEntryInput } from "@/lib/journal";
+import { PAUSED_MESSAGE } from "@/lib/db";
 import { getCompany } from "@/lib/company";
 import { istDate, phoneDigits, type Booking } from "@/lib/bookingTypes";
 import { declineReasons, EXPENSE_KINDS, lastOdometer, meterProblem } from "@/components/driver/rules";
@@ -55,9 +56,11 @@ const str = (fd: FormData, key: string, max = 200) => {
   const v = fd.get(key);
   return typeof v === "string" ? v.trim().slice(0, max) : "";
 };
+// Above 10 million counts as blank (NaN), so the caller's "type the …" message shows
+// instead of a value that overflows the 32-bit integer columns.
 const int = (fd: FormData, key: string) => {
   const n = Number(str(fd, key, 20).replace(/[₹,\s]/g, ""));
-  return Number.isFinite(n) && str(fd, key) !== "" ? Math.max(0, Math.round(n)) : NaN;
+  return Number.isFinite(n) && str(fd, key) !== "" && n <= 10_000_000 ? Math.max(0, Math.round(n)) : NaN;
 };
 const fileOf = (fd: FormData, key = "file") => {
   const f = fd.get(key);
@@ -287,20 +290,28 @@ export async function submitForChecking(_prev: ActionState, fd: FormData): Promi
   if (d.carChoice === "own" && !cars.length) return { error: "Add your car first." };
 
   const now = new Date().toISOString();
-  const vendor = await addVendor({
-    source: "driver-app",
-    kind: d.carChoice === "own" ? "owner" : "driver",
-    status: "pending",
-    name: d.name,
-    mobile: showMobile(mobile),
-    whatsapp: true,
-    address: { line: d.place, town: "", district: "", state: "Bihar", pin: "" },
-    places: [],
-    docs: [...(d.photo ? [d.photo] : []), ...d.docs],
-    cars,
-    upi: d.upi,
-    history: [{ at: now, text: "Signed up in the driver app and sent for checking", by: "vendor" }],
-  });
+  let vendor;
+  try {
+    vendor = await addVendor({
+      source: "driver-app",
+      kind: d.carChoice === "own" ? "owner" : "driver",
+      status: "pending",
+      name: d.name,
+      mobile: showMobile(mobile),
+      whatsapp: true,
+      address: { line: d.place, town: "", district: "", state: "Bihar", pin: "" },
+      places: [],
+      docs: [...(d.photo ? [d.photo] : []), ...d.docs],
+      cars,
+      upi: d.upi,
+      history: [{ at: now, text: "Signed up in the driver app and sent for checking", by: "vendor" }],
+    });
+  } catch (err) {
+    // A double tap on Submit: the database allows one vendor per mobile, so the
+    // second save fails while the first one already went through.
+    if (!(await findVendorByMobile(mobile))) throw err;
+    redirect("/driver/status");
+  }
   const photos = Object.fromEntries(Object.entries(d.carPhotos).filter(([id]) => cars.some((c) => c.id === id)));
   if (Object.keys(photos).length) await setPrefs(vendor.id, (p) => void (p.carPhotos = photos));
   await deleteDraft(mobile);
@@ -569,7 +580,7 @@ async function entryInput(b: Booking, vendorId: string, note: string): Promise<D
       t.payment === "upi" || t.payment === "cash"
         ? { method: t.payment, amount: t.collected ?? 0, to: t.payment === "upi" ? company.upi : undefined, at: t.paidAt, received: true }
         : undefined,
-    note: [t.payment === "office" ? "Customer pays the office later." : "", t.noShowAt ? "Driver reported the customer late at pickup." : "", t.meterConfirmed ? "Start reading didn't match the last trip; driver confirmed it — check the meter photo." : "", note].filter(Boolean).join(" "),
+    note: [t.payment === "office" ? "Customer pays the office later." : "", t.noShowAt ? "Driver reported the customer late at pickup." : "", t.meterConfirmed ? "Start reading didn't match the last trip; driver confirmed it. Check the meter photo." : "", note].filter(Boolean).join(" "),
   };
 }
 
@@ -580,7 +591,17 @@ export async function sendToOffice(id: string, note: string): Promise<ActionStat
   if (!b?.trip) return { error: "Trip not found." };
   if (b.trip.sentAt) return { ok: true }; // already sent (e.g. a retry after coming back online)
   if (b.trip.stage !== "paid") return { error: "Collect the payment first." };
-  const entry = await addDriverEntry(await entryInput(b, vendor.id, note.trim().slice(0, 300)));
+  if (!(b.vendorCarId || b.carId)) return { error: "This trip has no car set. Call the office." };
+  let entry;
+  try {
+    entry = await addDriverEntry(await entryInput(b, vendor.id, note.trim().slice(0, 300)));
+  } catch (err) {
+    // Known refusals go back to the driver as a message. A thrown error would make
+    // the phone treat it as "offline" and keep retrying.
+    const msg = err instanceof Error ? err.message : "";
+    if (msg === PAUSED_MESSAGE || msg.startsWith("This trip was already sent to the office")) return { error: msg };
+    throw err;
+  }
   await patchTrip(id, vendor.id, (t) => Object.assign(t, { entryId: entry.id, sentAt: new Date().toISOString() }));
   touched();
   return { ok: true };
@@ -594,6 +615,7 @@ export async function resendFixed(_prev: ActionState, fd: FormData): Promise<Act
   const entryId = b?.trip?.entryId;
   const entry = entryId ? await getEntry(entryId) : undefined;
   if (!b?.trip || !entry || entry.vendorId !== vendor.id || entry.status !== "fix") return { error: "Nothing to fix on this trip." };
+  if (!(b.vendorCarId || b.carId)) return { error: "This trip has no car set. Call the office." };
   const file = fd.get("photo");
   const target = str(fd, "target"); // "meter", "expense:<index>" or "note"
   // A photo only when the screen asked for one: a receipt fix on a trip with

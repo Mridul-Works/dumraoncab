@@ -138,19 +138,24 @@ export async function approveDriverEntry(_prev: FormState, formData: FormData): 
   const entry = await approveEntry(id, { fare: money(formData, "fare"), fuel: money(formData, "fuel"), driverCut: money(formData, "driverCut") });
   if (!entry) return { error: "This entry was deleted." };
   let was = "";
-  const booking = entry.bookingId ? await getBooking(entry.bookingId) : undefined;
-  if (booking) {
-    const patch: Parameters<typeof updateBooking>[1] = {};
-    if (booking.trip) {
-      patch.trip = { ...booking.trip, approved: true, officeNote: undefined };
-      // Cash trips: ticking "has handed over the cash" clears it from the driver's Earnings.
-      if (booking.trip.payment === "cash" && formData.get("cashIn") === "on") patch.trip.cashHandedOver = true;
-    }
-    if (booking.status === "new" || booking.status === "contacted" || booking.status === "confirmed") {
-      was = booking.status;
-      patch.status = "completed";
-    }
-    await updateBooking(booking.id, patch);
+  const cashIn = formData.get("cashIn") === "on";
+  // Edits the stored booking inside its write lock, changing only these fields,
+  // so a driver update landing at the same moment is not overwritten.
+  if (entry.bookingId) {
+    await updateBooking(entry.bookingId, {}, {
+      edit: (b) => {
+        if (b.trip) {
+          b.trip.approved = true;
+          delete b.trip.officeNote;
+          // Cash trips: ticking "has handed over the cash" clears it from the driver's Earnings.
+          if (b.trip.payment === "cash" && cashIn) b.trip.cashHandedOver = true;
+        }
+        if (b.status === "new" || b.status === "contacted" || b.status === "confirmed") {
+          was = b.status;
+          b.status = "completed";
+        }
+      },
+    });
   }
   refreshAdmin();
   redirect(withParams(field(formData, "returnTo", 300), { approved: id, was }));
@@ -169,8 +174,15 @@ export async function askDriverToFix(_prev: FormState, formData: FormData): Prom
   if (!note) return { error: "Write a short message for the driver." };
   const entry = await askToFix(id, reason, note, item);
   if (!entry) return { error: "This entry was deleted." };
-  const booking = entry.bookingId ? await getBooking(entry.bookingId) : undefined;
-  if (booking?.trip) await updateBooking(booking.id, { trip: { ...booking.trip, approved: false, officeNote: note } });
+  if (entry.bookingId) {
+    await updateBooking(entry.bookingId, {}, {
+      edit: (b) => {
+        if (!b.trip) return false;
+        b.trip.approved = false;
+        b.trip.officeNote = note;
+      },
+    });
+  }
   refreshAdmin();
   redirect(withParams(field(formData, "returnTo", 300), { fixed: id }));
 }
@@ -180,13 +192,12 @@ export async function undoApprove(id: string, returnTo: string, was?: string) {
   await requireAdmin();
   const entry = await getEntry(String(id));
   if (entry && (await unapproveEntry(entry.id)) && entry.bookingId) {
-    const booking = await getBooking(entry.bookingId);
-    if (booking) {
-      const patch: Parameters<typeof updateBooking>[1] = {};
-      if (booking.trip) patch.trip = { ...booking.trip, approved: false };
-      if (was && booking.status === "completed" && BOOKING_STATUSES.includes(was as BookingStatus)) patch.status = was as BookingStatus;
-      await updateBooking(booking.id, patch);
-    }
+    await updateBooking(entry.bookingId, {}, {
+      edit: (b) => {
+        if (b.trip) b.trip.approved = false;
+        if (was && b.status === "completed" && BOOKING_STATUSES.includes(was as BookingStatus)) b.status = was as BookingStatus;
+      },
+    });
   }
   refreshAdmin();
   redirect(withParams(String(returnTo), {}));
@@ -197,8 +208,14 @@ export async function undoApprove(id: string, returnTo: string, was?: string) {
 export async function undoFix(id: string, returnTo: string) {
   await requireAdmin();
   const entry = await unaskToFix(String(id));
-  const booking = entry?.bookingId ? await getBooking(entry.bookingId) : undefined;
-  if (booking?.trip) await updateBooking(booking.id, { trip: { ...booking.trip, officeNote: undefined } });
+  if (entry?.bookingId) {
+    await updateBooking(entry.bookingId, {}, {
+      edit: (b) => {
+        if (!b.trip) return false;
+        delete b.trip.officeNote;
+      },
+    });
+  }
   refreshAdmin();
   redirect(withParams(String(returnTo), {}));
 }
