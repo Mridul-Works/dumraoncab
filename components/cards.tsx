@@ -85,6 +85,7 @@ export function RouteCard({ route }: { route: PublicRoute }) {
 
 export function TestimonialGrid() {
   const [feature, ...rest] = testimonials;
+  if (!feature) return null;
   return (
     <div className="grid gap-4 lg:grid-cols-[1.4fr_1fr]">
       {/* Feature quote on deep green */}

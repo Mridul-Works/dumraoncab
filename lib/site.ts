@@ -523,35 +523,12 @@ export const routes: CabRoute[] = [
 ];
 
 /* -------------------------------- testimonials --------------------------------- */
-// SAMPLE CONTENT — replace with real customer reviews (with permission) before launch.
-// Collect from WhatsApp chats and Google reviews. See README launch checklist.
+// Real customer reviews only (with permission): collect from WhatsApp chats and
+// Google reviews. While this list is empty the home page hides the section.
 
-export const testimonials = [
-  {
-    quote:
-      "Booked a 12-car baraat convoy for my brother's wedding. Every car reached the gate together, decorated and on time. One phone number handled everything.",
-    name: "Wedding convoy, Dumraon",
-    trip: "Wedding Cars · 12 vehicles",
-  },
-  {
-    quote:
-      "My flight landed 90 minutes late at Patna and the driver was still waiting at arrivals with my name board. Fare stayed exactly as quoted.",
-    name: "Airport pickup, Patna",
-    trip: "Airport Transfer · Nexon",
-  },
-  {
-    quote:
-      "We keep a Scorpio on monthly contract for our field team. Replacement car arrives the same morning whenever one goes for service.",
-    name: "Site office, Buxar district",
-    trip: "Corporate Rental · Monthly",
-  },
-  {
-    quote:
-      "Took the family to Varanasi for the day — clean car, careful driver, and he knew exactly where to park near the ghats. Home by 10 PM as promised.",
-    name: "Family day trip, Dumraon",
-    trip: "Outstation · XL6",
-  },
-];
+export type Testimonial = { quote: string; name: string; trip: string };
+
+export const testimonials: Testimonial[] = [];
 
 /* ------------------------------------ FAQs ------------------------------------- */
 

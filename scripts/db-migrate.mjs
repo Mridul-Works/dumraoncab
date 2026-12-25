@@ -26,13 +26,26 @@ if (!url) {
 const dir = path.join(process.cwd(), "db", "migrations");
 const files = (await readdir(dir)).filter((f) => /^\d{4}_[\w-]+\.sql$/.test(f)).sort();
 
-const sql = postgres(url, { max: 1, prepare: false, onnotice: () => {} });
+const sql = postgres(url, { max: 1, prepare: false, connect_timeout: 60, onnotice: () => {} });
+let step = "connecting";
 try {
   const host = new URL(url).host;
   console.log(`Database: ${host}`);
 
   // The dry run only reads: a missing schema_migrations table = nothing applied yet.
-  const [{ exists }] = await sql`select to_regclass('schema_migrations') is not null as exists`;
+  // A sleeping Neon database or a slow network can time out the first connection: try 3 times.
+  let exists;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      [{ exists }] = await sql`select to_regclass('schema_migrations') is not null as exists`;
+      break;
+    } catch (err) {
+      if (attempt === 3 || !/CONNECT_TIMEOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN/.test(`${err.code} ${err.message}`)) throw err;
+      console.log(`Could not connect (try ${attempt} of 3). Trying again...`);
+    }
+  }
+  console.log("Connected.");
+  step = "preparing schema_migrations";
   if (!exists && apply) {
     await sql.begin(async (tx) => {
       await tx`create table schema_migrations (
@@ -55,6 +68,7 @@ try {
     console.log("Dry run: nothing changed. Run again with --apply to apply them.");
   } else {
     for (const f of pending) {
+      step = `applying ${f}`;
       const text = await readFile(path.join(dir, f), "utf8");
       process.stdout.write(`Applying ${f} … `);
       await sql.begin(async (tx) => {
@@ -65,7 +79,7 @@ try {
     }
   }
 } catch (err) {
-  console.error(`\nFailed: ${err.message}`);
+  console.error(`\nFailed while ${step}: ${err.message}`);
   process.exitCode = 1;
 } finally {
   await sql.end({ timeout: 5 });

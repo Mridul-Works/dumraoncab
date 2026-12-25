@@ -573,7 +573,12 @@ update at the same moment is no longer overwritten.
 Demo data: `npm run seed` (scripts/seed-demo.mjs, reads .env.local)
 fills empty storage — files or Redis — with sample bookings, vendors
 + documents and trip-log entries dated around today; `-- --force`
-replaces them.
+replaces them. Demo data is for trying the site only: never import
+it into the live database.
+Database check: `npm run db:check` (scripts/db-check.mjs, read-only)
+shows whether Postgres connects, which migrations are applied, row
+counts per table next to the data/ folder, and whether file storage
+answers.
 
 6. SEO & DISCOVERABILITY
 ---------------------------------------------------------------------
@@ -629,7 +634,8 @@ replaces them.
 8. CONTENT
 ---------------------------------------------------------------------
 lib/site.ts: contact & identity · stats · 6 services · 5 routes ·
-testimonials (SAMPLE — replace before launch) · 8 FAQs · 4 booking
+testimonials (empty: the home page section stays hidden until real
+reviews are added) · 8 FAQs · 4 booking
 steps · customer WhatsApp texts (confirmation, quote).
 Fleet (9 cars with real Cloudinary photos & specs) and fares (per-km
 rates, hourly packages, route fares, night allowance, fare rules) are
@@ -658,7 +664,8 @@ Line art in public/driver-art/, icons from public/admin-icons/.
   (6 digits — every number then uses that code, shown on screen; anyone
   can sign in, so remove it once SMS works). DEMO SHORTCUT: mobile
   "111" signs straight in as the demo driver (95256 66262), no code —
-  on until DRIVER_OTP_WEBHOOK is set or DRIVER_DEMO_SHORTCUT=off;
+  on until DRIVER_OTP_WEBHOOK is set, STORAGE=postgres (the real
+  database) is on, or DRIVER_DEMO_SHORTCUT=off;
   in production set
   DRIVER_OTP_WEBHOOK (POST {mobile, code}) or sign-in says "SMS is
   not set up". Session =

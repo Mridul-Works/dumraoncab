@@ -222,7 +222,7 @@ export function CodeForm({
       {resendMsg && <p className="type-body-sm text-secondary">{resendMsg}</p>}
       {dev && (
         <p className="rounded-md border border-dashed border-gray-200 px-[12px] py-[8px] type-body-sm text-secondary">
-          Demo — SMS isn’t set up yet. Your code is <span className="type-mono-md text-primary">{dev}</span>.
+          Demo: SMS isn’t set up yet. Your code is <span className="type-mono-md text-primary">{dev}</span>.
         </p>
       )}
       <Spacer />

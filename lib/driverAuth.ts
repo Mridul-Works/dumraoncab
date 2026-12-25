@@ -43,9 +43,10 @@ export const SHOW_CODE_ON_SCREEN = !WEBHOOK && (isDev || !!DEMO_CODE);
 // Demo shortcut: typing 111 as the mobile number signs straight in as the demo
 // driver (Kishor Kumar, 95256 66262), no code. On by default so the app can be
 // tried with no setup; switches itself off once real SMS (DRIVER_OTP_WEBHOOK)
-// is set up, or with DRIVER_DEMO_SHORTCUT=off. Anyone who knows it can open
-// the demo driver's account, so turn it off before real drivers use the app.
-export const DEMO_SHORTCUT = !WEBHOOK && process.env.DRIVER_DEMO_SHORTCUT !== "off";
+// is set up, on the real database (STORAGE=postgres), or with
+// DRIVER_DEMO_SHORTCUT=off. Anyone who knows it can open the demo driver's
+// account, so it must never be on where real drivers use the app.
+export const DEMO_SHORTCUT = !WEBHOOK && !usingPostgres && process.env.DRIVER_DEMO_SHORTCUT !== "off";
 export const isDemoShortcut = (input: string) => DEMO_SHORTCUT && input.replace(/\D/g, "") === "111";
 export const DEMO_MOBILE = DEMO_DRIVER_MOBILE;
 

@@ -5,7 +5,7 @@ import HeroBooking from "@/components/HeroBooking";
 import Reveal from "@/components/Reveal";
 import { CtaBand, SectionHead } from "@/components/ui";
 import { getCatalog } from "@/lib/catalog";
-import { faqs, services, site, steps, waLink, whyUs, yearsInBusiness } from "@/lib/site";
+import { faqs, services, site, steps, testimonials, waLink, whyUs, yearsInBusiness } from "@/lib/site";
 
 const faqJsonLd = {
   "@context": "https://schema.org",
@@ -152,18 +152,20 @@ export default async function HomePage() {
         </Reveal>
       </section>
 
-      {/* Testimonials */}
-      <section className="border-y border-subtle bg-brand-subtle/60">
-        <div className="mx-auto max-w-6xl px-5 py-16 md:px-8 md:py-20">
-          <SectionHead
-            eyebrow="Rider stories"
-            title="What people say after the trip"
-          />
-          <Reveal className="mt-10">
-            <TestimonialGrid />
-          </Reveal>
-        </div>
-      </section>
+      {/* Testimonials: hidden until real reviews are added in lib/site.ts */}
+      {testimonials.length > 0 && (
+        <section className="border-y border-subtle bg-brand-subtle/60">
+          <div className="mx-auto max-w-6xl px-5 py-16 md:px-8 md:py-20">
+            <SectionHead
+              eyebrow="Rider stories"
+              title="What people say after the trip"
+            />
+            <Reveal className="mt-10">
+              <TestimonialGrid />
+            </Reveal>
+          </div>
+        </section>
+      )}
 
       {/* FAQ */}
       <section className="mx-auto max-w-4xl px-5 py-16 md:px-8 md:py-20">
